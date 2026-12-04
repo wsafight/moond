@@ -127,6 +127,20 @@ pub(all) struct FlushRequest {
 
 ///|
 #derive(ToJson, FromJson)
+pub(all) struct ScaleRequest {
+  name : String
+  instances : Int32
+}
+
+///|
+#derive(ToJson, FromJson)
+pub(all) struct ReloadRequest {
+  name : String
+  wait_ms : Int32
+}
+
+///|
+#derive(ToJson, FromJson)
 pub(all) struct InstanceInfo {
   id : Int32
   pid : Int32
@@ -134,6 +148,8 @@ pub(all) struct InstanceInfo {
   restarts : Int32
   started_at : Int64
   exit_code : Int32
+  rss_bytes : Int64
+  cpu_ms : Int64
   out_log : String
   err_log : String
 }
@@ -145,6 +161,11 @@ pub(all) struct AppInfo {
   cmd : String
   args : Array[String]
   cwd : String
+  env : Map[String, String]
+  max_restarts : Int32
+  restart_delay_ms : Int32
+  min_uptime_ms : Int64
+  max_log_bytes : Int64
   instances : Array[InstanceInfo]
 }
 
@@ -186,6 +207,20 @@ pub fn parse_name_request(raw : Bytes) -> NameRequest raise {
 
 ///|
 pub fn parse_flush_request(raw : Bytes) -> FlushRequest raise {
+  let text = @utf8.decode(raw)
+  let json = @json.parse(text)
+  @json.from_json(json)
+}
+
+///|
+pub fn parse_scale_request(raw : Bytes) -> ScaleRequest raise {
+  let text = @utf8.decode(raw)
+  let json = @json.parse(text)
+  @json.from_json(json)
+}
+
+///|
+pub fn parse_reload_request(raw : Bytes) -> ReloadRequest raise {
   let text = @utf8.decode(raw)
   let json = @json.parse(text)
   @json.from_json(json)

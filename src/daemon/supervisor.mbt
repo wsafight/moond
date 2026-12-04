@@ -37,6 +37,11 @@ priv struct DaemonState {
 
 ///|
 fn ManagedInstance::to_info(self : ManagedInstance) -> @protocol.InstanceInfo {
+  let (rss_bytes, cpu_ms) = if self.status == "online" && self.pid > 0 {
+    (@sys.process_rss_bytes(self.pid), @sys.process_cpu_ms(self.pid))
+  } else {
+    (0L, 0L)
+  }
   {
     id: self.id,
     pid: self.pid,
@@ -44,6 +49,8 @@ fn ManagedInstance::to_info(self : ManagedInstance) -> @protocol.InstanceInfo {
     restarts: self.restarts,
     started_at: self.started_at,
     exit_code: self.exit_code,
+    rss_bytes,
+    cpu_ms,
     out_log: self.out_log,
     err_log: self.err_log,
   }
@@ -56,6 +63,11 @@ fn ManagedApp::to_info(self : ManagedApp) -> @protocol.AppInfo {
     cmd: self.cmd,
     args: self.args,
     cwd: self.cwd,
+    env: self.env,
+    max_restarts: self.max_restarts,
+    restart_delay_ms: self.restart_delay_ms,
+    min_uptime_ms: self.min_uptime_ms,
+    max_log_bytes: self.max_log_bytes,
     instances: self.instances.map(fn(inst) { inst.to_info() }),
   }
 }
@@ -203,8 +215,55 @@ fn DaemonState::spawn_instance_loop(
 }
 
 ///|
+async fn copytruncate_log_if_needed(path : String, max_bytes : Int64) -> Unit {
+  if max_bytes <= 0L {
+    return
+  }
+  let exists = @fs.exists(path) catch { _ => false }
+  if !exists {
+    return
+  }
+  let size = @fs.file_size(path) catch { _ => 0L }
+  if size >= max_bytes {
+    let data = @fs.read_binary(path) catch { _ => return }
+    @fs.write_binary("\{path}.1", data, create_mode=@fs.CreateOrTruncate) catch {
+      _ => return
+    }
+    @fs.write_binary(path, b"", create_mode=@fs.CreateOrTruncate) catch {
+      _ => ()
+    }
+  }
+}
+
+///|
+fn DaemonState::start_log_rotation_loop(self : DaemonState) -> Unit {
+  self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
+    while !self.shutting_down {
+      @async.sleep(1500)
+      if self.shutting_down {
+        break
+      }
+      for _, app in self.apps {
+        if app.max_log_bytes <= 0L {
+          continue
+        }
+        for inst in app.instances {
+          if inst.status == "online" {
+            copytruncate_log_if_needed(inst.out_log, app.max_log_bytes)
+            copytruncate_log_if_needed(inst.err_log, app.max_log_bytes)
+          }
+        }
+      }
+    }
+  })
+}
+
+///|
 async fn DaemonState::stop_instance(inst : ManagedInstance) -> Unit nocancel {
   inst.desired_running = false
+  if inst.pid > 0 {
+    ignore(@sys.kill_group(inst.pid, @sys.SIGTERM))
+  }
   match inst.task {
     Some(task) => {
       task.cancel()
@@ -309,6 +368,82 @@ async fn DaemonState::restart_app(
       }
       @async.sleep(80)
       (true, "restarted '\{name}'")
+    }
+  }
+}
+
+///|
+async fn DaemonState::reload_app(
+  self : DaemonState,
+  name : String,
+  wait_ms : Int32,
+) -> (Bool, String) {
+  match self.apps.get(name) {
+    None => (false, "app '\{name}' not found")
+    Some(app) => {
+      let step_wait = if wait_ms > 0 { wait_ms } else { 300 }
+      for i = 0; i < app.instances.length(); i = i + 1 {
+        let inst = app.instances[i]
+        DaemonState::stop_instance(inst)
+        self.spawn_instance_loop(app, inst)
+        if i + 1 < app.instances.length() {
+          @async.sleep(step_wait)
+        } else {
+          @async.sleep(80)
+        }
+      }
+      (
+        true,
+        "reloaded '\{name}' (\{app.instances.length()} instance(s) rolling)",
+      )
+    }
+  }
+}
+
+///|
+async fn DaemonState::scale_app(
+  self : DaemonState,
+  name : String,
+  target : Int32,
+) -> (Bool, String) {
+  if target <= 0 {
+    return (false, "instances must be >= 1")
+  }
+  match self.apps.get(name) {
+    None => (false, "app '\{name}' not found")
+    Some(app) => {
+      let current = app.instances.length()
+      if target == current {
+        return (true, "app '\{name}' already has \{current} instance(s)")
+      }
+      if target > current {
+        for i = current; i < target; i = i + 1 {
+          let inst : ManagedInstance = {
+            id: i,
+            pid: 0,
+            status: "stopped",
+            restarts: 0,
+            started_at: 0L,
+            exit_code: 0,
+            desired_running: false,
+            out_log: @protocol.out_log_path(self.home, app.name, i),
+            err_log: @protocol.err_log_path(self.home, app.name, i),
+            task: None,
+          }
+          app.instances.push(inst)
+          self.spawn_instance_loop(app, inst)
+        }
+        @async.sleep(80)
+        (true, "scaled '\{name}' from \{current} to \{target} instance(s)")
+      } else {
+        while app.instances.length() > target {
+          match app.instances.pop() {
+            Some(inst) => DaemonState::stop_instance(inst)
+            None => break
+          }
+        }
+        (true, "scaled '\{name}' from \{current} to \{target} instance(s)")
+      }
     }
   }
 }

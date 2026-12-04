@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit
+        shell: bash
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Check toolchain
+        run: moon version --all
+
+      - name: Run MoonBit unit tests
+        run: moon test --target native
+
+      - name: Build moond
+        run: moon build --target native
+
+      - name: Run E2E tests
+        run: bash test_e2e.sh
+
+      - name: Build HTTP cluster example
+        working-directory: examples/http-cluster
+        run: moon build --target native

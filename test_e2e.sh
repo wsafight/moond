@@ -134,9 +134,96 @@ echo "$OUT_RES" | grep -q "envdemo"
 echo "$OUT_RES" | grep -q "cfg-a"
 echo "$OUT_RES" | grep -q "cfg-b"
 
-echo "=== 11. final kill ==="
+echo "=== 11. ls --json & describe ==="
+LS_JSON=$("$BIN" ls --json)
+echo "$LS_JSON" | grep -q '"rss_bytes"'
+echo "$LS_JSON" | grep -q '"cpu_ms"'
+DESC_OUT=$("$BIN" describe envdemo)
+echo "$DESC_OUT" | grep -q '"GREETING":"moonbit"'
+echo "ls --json and describe verified"
+
+echo "=== 12. scale up & scale down ==="
+"$BIN" scale envdemo 3
+sleep 0.3
+CNT_UP=$("$BIN" ls | grep -c "^envdemo ")
+if [ "$CNT_UP" != "3" ]; then
+  echo "FAIL: expected 3 envdemo instances after scale up, got $CNT_UP"
+  exit 1
+fi
+"$BIN" scale envdemo 1
+sleep 0.3
+CNT_DOWN=$("$BIN" ls | grep -c "^envdemo ")
+if [ "$CNT_DOWN" != "1" ]; then
+  echo "FAIL: expected 1 envdemo instance after scale down, got $CNT_DOWN"
+  exit 1
+fi
+echo "scale verified (2 -> 3 -> 1)"
+
+echo "=== 13. rolling reload ==="
+"$BIN" reload cfg-b --wait-ms 150
+sleep 0.3
+CNT_RELOAD=$("$BIN" ls | grep -c "^cfg-b ")
+if [ "$CNT_RELOAD" != "2" ]; then
+  echo "FAIL: expected 2 cfg-b instances after reload, got $CNT_RELOAD"
+  exit 1
+fi
+echo "rolling reload verified"
+
+echo "=== 14. startup templates ==="
+"$BIN" startup systemd | grep -q "ExecStart="
+"$BIN" startup launchd | grep -q "io.moond.daemon"
+echo "startup templates verified"
+
+echo "=== 15. stderr logs (--err) & stop -> restart lifecycle ==="
+"$BIN" start --name errapp -- /bin/sh -c 'echo "stdout-line"; echo "stderr-line" 1>&2; sleep 30'
+sleep 0.3
+"$BIN" logs errapp --err | grep -q "stderr-line"
+"$BIN" stop errapp
+sleep 0.2
+"$BIN" ls | grep "^errapp " | grep -q "stopped"
+"$BIN" restart errapp
+sleep 0.3
+"$BIN" ls | grep "^errapp " | grep -q "online"
+"$BIN" delete errapp
+echo "stderr logs and stop/restart lifecycle verified"
+
+echo "=== 16. error handling & edge cases ==="
+expect_fail() {
+  if "$@" >/dev/null 2>&1; then
+    echo "FAIL: expected command to fail: $*"
+    exit 1
+  fi
+}
+# Duplicate start
+expect_fail "$BIN" start --name envdemo -- /bin/sh -c 'sleep 10'
+# Missing app operations
+expect_fail "$BIN" stop nonexistent-app
+expect_fail "$BIN" restart nonexistent-app
+expect_fail "$BIN" reload nonexistent-app
+expect_fail "$BIN" scale nonexistent-app 2
+expect_fail "$BIN" delete nonexistent-app
+expect_fail "$BIN" describe nonexistent-app
+# Invalid scale counts
+expect_fail "$BIN" scale envdemo 0
+expect_fail "$BIN" scale envdemo -2
+# Malformed JSON config
+BAD_CFG="$ROOT_DIR/_build/test-bad-config.json"
+echo '{"apps": "invalid"}' > "$BAD_CFG"
+expect_fail "$BIN" start "$BAD_CFG"
+rm -f "$BAD_CFG"
+echo "error handling and edge cases verified"
+
+echo "=== 17. global flush (all apps) ==="
+"$BIN" flush
+if [ -s "$MOOND_HOME/logs/cfg-a-0.out.log" ]; then
+  echo "FAIL: expected cfg-a-0.out.log to be empty after global flush"
+  exit 1
+fi
+echo "global flush verified"
+
+echo "=== 18. final kill ==="
 "$BIN" kill
 sleep 0.3
 "$BIN" ls
 
-echo "=== ALL P0 E2E TESTS PASSED ==="
+echo "=== ALL E2E TESTS PASSED ==="

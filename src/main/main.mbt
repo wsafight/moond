@@ -10,14 +10,18 @@ fn print_help() -> Unit {
       #|Usage:
       #|  moond start [options] <cmd> [args...]        Start and supervise an app
       #|  moond start <config.json>                    Start apps from moond.json
-      #|  moond ls                                     List managed apps and instances
+      #|  moond ls [--json]                            List managed apps and instances
+      #|  moond describe <name>                        Show detailed config and metrics
       #|  moond logs <name> [-n <lines>] [--err] [-f]  Show or follow app logs
       #|  moond flush [name]                           Truncate logs for one or all apps
       #|  moond stop <name>                            Gracefully stop an app
       #|  moond restart <name>                         Restart an app
+      #|  moond reload <name> [--wait <ms>]            Zero-downtime rolling reload
+      #|  moond scale <name> <instances>               Dynamically scale instance count
       #|  moond delete <name>                          Stop and remove an app
       #|  moond save                                   Save running app list to state.json
       #|  moond resurrect                              Restore apps from state.json
+      #|  moond startup [systemd|launchd]              Generate boot startup config
       #|  moond kill                                   Stop all apps and exit daemon
       #|  moond daemon [--detach]                      Run the daemon process
       #|  moond version                                Show version
@@ -355,10 +359,56 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
 }
 
 ///|
-async fn cmd_ls() -> Int32 {
+fn format_memory(rss_bytes : Int64) -> String {
+  if rss_bytes <= 0L {
+    return "-"
+  }
+  if rss_bytes < 1024L * 1024L {
+    let kb = rss_bytes / 1024L
+    "\{kb}KB"
+  } else if rss_bytes < 1024L * 1024L * 1024L {
+    let mb10 = rss_bytes * 10L / (1024L * 1024L)
+    let whole = mb10 / 10L
+    let frac = mb10 % 10L
+    "\{whole}.\{frac}MB"
+  } else {
+    let gb10 = rss_bytes * 10L / (1024L * 1024L * 1024L)
+    let whole = gb10 / 10L
+    let frac = gb10 % 10L
+    "\{whole}.\{frac}GB"
+  }
+}
+
+///|
+fn format_cpu(cpu_ms : Int64) -> String {
+  if cpu_ms <= 0L {
+    return "-"
+  }
+  if cpu_ms < 1000L {
+    "\{cpu_ms}ms"
+  } else {
+    let sec10 = cpu_ms / 100L
+    let whole = sec10 / 10L
+    let frac = sec10 % 10L
+    "\{whole}.\{frac}s"
+  }
+}
+
+///|
+async fn cmd_ls(args : ArrayView[String]) -> Int32 {
+  let mut as_json = false
+  for arg in args {
+    if arg == "--json" || arg == "-j" {
+      as_json = true
+    }
+  }
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
-    println("moond daemon is not running.")
+    if as_json {
+      println("{\"ok\":false,\"daemon_running\":false,\"apps\":[]}")
+    } else {
+      println("moond daemon is not running.")
+    }
     return 0
   }
   let url = "\{@protocol.daemon_base_url(port)}/apps"
@@ -368,13 +418,18 @@ async fn cmd_ls() -> Int32 {
     println("[moond] error: unauthorized (token mismatch)")
     return 1
   }
-  let resp : @protocol.AppsResponse = @json.from_json(body.json())
+  let raw_json = body.json()
+  if as_json {
+    println(raw_json.stringify())
+    return 0
+  }
+  let resp : @protocol.AppsResponse = @json.from_json(raw_json)
   if resp.apps.length() == 0 {
     println("No apps running (daemon pid=\{resp.daemon_pid}).")
     return 0
   }
   println(
-    "\{pad_right("NAME", 18)} \{pad_right("ID", 4)} \{pad_right("PID", 8)} \{pad_right("STATUS", 12)} \{pad_right("RESTARTS", 9)} \{pad_right("UPTIME", 10)} CMD",
+    "\{pad_right("NAME", 16)} \{pad_right("ID", 3)} \{pad_right("PID", 7)} \{pad_right("STATUS", 11)} \{pad_right("RESTARTS", 8)} \{pad_right("UPTIME", 8)} \{pad_right("MEM", 9)} CMD",
   )
   for app in resp.apps {
     let full_cmd = if app.args.length() == 0 {
@@ -391,12 +446,194 @@ async fn cmd_ls() -> Int32 {
     for inst in app.instances {
       let pid_str = if inst.pid > 0 { "\{inst.pid}" } else { "-" }
       let uptime = format_uptime(resp.now_ms, inst.started_at, inst.status)
+      let mem = format_memory(inst.rss_bytes)
       println(
-        "\{pad_right(app.name, 18)} \{pad_right("\{inst.id}", 4)} \{pad_right(pid_str, 8)} \{pad_right(inst.status, 12)} \{pad_right("\{inst.restarts}", 9)} \{pad_right(uptime, 10)} \{full_cmd}",
+        "\{pad_right(app.name, 16)} \{pad_right("\{inst.id}", 3)} \{pad_right(pid_str, 7)} \{pad_right(inst.status, 11)} \{pad_right("\{inst.restarts}", 8)} \{pad_right(uptime, 8)} \{pad_right(mem, 9)} \{full_cmd}",
       )
     }
   }
   0
+}
+
+///|
+async fn cmd_describe(args : ArrayView[String]) -> Int32 {
+  if args.length() < 1 {
+    println("error: missing app name. Usage: moond describe <name>")
+    return 1
+  }
+  let name = args[0]
+  let port = @protocol.moond_port()
+  if !is_daemon_online(port) {
+    println("[moond] error: daemon is not running")
+    return 1
+  }
+  let url = "\{@protocol.daemon_base_url(port)}/apps"
+  let headers = read_auth_headers()
+  let (hdr, body) = @http.get(url, headers~)
+  if hdr.code == 401 {
+    println("[moond] error: unauthorized (token mismatch)")
+    return 1
+  }
+  let resp : @protocol.AppsResponse = @json.from_json(body.json())
+  for app in resp.apps {
+    if app.name == name {
+      println("App: \{app.name}")
+      println("  cmd:            \{app.cmd}")
+      println(
+        "  args:           \{@json.ToJson::to_json(app.args).stringify()}",
+      )
+      println("  cwd:            \{app.cwd}")
+      println("  env:            \{@json.ToJson::to_json(app.env).stringify()}")
+      println("  max_restarts:   \{app.max_restarts}")
+      println("  restart_delay:  \{app.restart_delay_ms}ms")
+      println("  min_uptime:     \{app.min_uptime_ms}ms")
+      println("  max_log_bytes:  \{app.max_log_bytes}")
+      println("  instances:      \{app.instances.length()}")
+      for inst in app.instances {
+        let uptime = format_uptime(resp.now_ms, inst.started_at, inst.status)
+        println(
+          "  - [\{inst.id}] status=\{inst.status} pid=\{inst.pid} mem=\{format_memory(inst.rss_bytes)} cpu=\{format_cpu(inst.cpu_ms)} uptime=\{uptime} restarts=\{inst.restarts} exit_code=\{inst.exit_code}",
+        )
+        println("        out_log: \{inst.out_log}")
+        println("        err_log: \{inst.err_log}")
+      }
+      return 0
+    }
+  }
+  println("[moond] error: app '\{name}' not found")
+  1
+}
+
+///|
+async fn cmd_reload(args : ArrayView[String]) -> Int32 {
+  if args.length() < 1 {
+    println("error: missing app name. Usage: moond reload <name> [--wait <ms>]")
+    return 1
+  }
+  let name = args[0]
+  let mut wait_ms : Int32 = 300
+  let mut i = 1
+  while i < args.length() {
+    if (args[i] == "--wait" || args[i] == "--wait-ms") && i + 1 < args.length() {
+      wait_ms = @string.parse_int(args[i + 1]) catch { _ => 300 }
+      i = i + 2
+    } else {
+      i = i + 1
+    }
+  }
+  let port = @protocol.moond_port()
+  if !is_daemon_online(port) {
+    println("[moond] error: daemon is not running")
+    return 1
+  }
+  let req : @protocol.ReloadRequest = { name, wait_ms, }
+  let (ok, msg) = post_api(port, "/apps/reload", @json.ToJson::to_json(req))
+  if ok {
+    println("[moond] \{msg}")
+    0
+  } else {
+    println("[moond] error: \{msg}")
+    1
+  }
+}
+
+///|
+async fn cmd_scale(args : ArrayView[String]) -> Int32 {
+  if args.length() < 2 {
+    println("error: missing arguments. Usage: moond scale <name> <instances>")
+    return 1
+  }
+  let name = args[0]
+  let instances = @string.parse_int(args[1]) catch { _ => -1 }
+  if instances <= 0 {
+    println("error: instances must be a positive integer")
+    return 1
+  }
+  let port = @protocol.moond_port()
+  if !is_daemon_online(port) {
+    println("[moond] error: daemon is not running")
+    return 1
+  }
+  let req : @protocol.ScaleRequest = { name, instances, }
+  let (ok, msg) = post_api(port, "/apps/scale", @json.ToJson::to_json(req))
+  if ok {
+    println("[moond] \{msg}")
+    0
+  } else {
+    println("[moond] error: \{msg}")
+    1
+  }
+}
+
+///|
+fn cmd_startup(exe_path : String, args : ArrayView[String]) -> Int32 {
+  let target = if args.length() > 0 {
+    args[0]
+  } else {
+    match @sys.platform_name() {
+      "macos" => "launchd"
+      _ => "systemd"
+    }
+  }
+  let home = @protocol.moond_home()
+  let port = @protocol.moond_port()
+  if target == "systemd" {
+    println("# Save to ~/.config/systemd/user/moond.service")
+    println(
+      "# Then run: systemctl --user daemon-reload && systemctl --user enable --now moond",
+    )
+    println("")
+    println("[Unit]")
+    println("Description=moond MoonBit Process Manager")
+    println("After=network.target")
+    println("")
+    println("[Service]")
+    println("Type=forking")
+    println("Environment=MOOND_HOME=\{home}")
+    println("Environment=MOOND_PORT=\{port}")
+    println("ExecStart=\{exe_path} resurrect")
+    println("ExecStop=\{exe_path} kill")
+    println("Restart=on-failure")
+    println("")
+    println("[Install]")
+    println("WantedBy=default.target")
+    0
+  } else if target == "launchd" {
+    println("<!-- Save to ~/Library/LaunchAgents/io.moond.daemon.plist -->")
+    println(
+      "<!-- Then run: launchctl load -w ~/Library/LaunchAgents/io.moond.daemon.plist -->",
+    )
+    println("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    println(
+      "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+    )
+    println("<plist version=\"1.0\">")
+    println("<dict>")
+    println("  <key>Label</key>")
+    println("  <string>io.moond.daemon</string>")
+    println("  <key>ProgramArguments</key>")
+    println("  <array>")
+    println("    <string>\{exe_path}</string>")
+    println("    <string>resurrect</string>")
+    println("  </array>")
+    println("  <key>EnvironmentVariables</key>")
+    println("  <dict>")
+    println("    <key>MOOND_HOME</key>")
+    println("    <string>\{home}</string>")
+    println("    <key>MOOND_PORT</key>")
+    println("    <string>\{port}</string>")
+    println("  </dict>")
+    println("  <key>RunAtLoad</key>")
+    println("  <true/>")
+    println("</dict>")
+    println("</plist>")
+    0
+  } else {
+    println(
+      "error: unsupported startup target '\{target}'. Use 'systemd' or 'launchd'.",
+    )
+    1
+  }
 }
 
 ///|
@@ -508,7 +745,7 @@ async fn cmd_logs(args : ArrayView[String]) -> Int32 {
   }
   let home = @protocol.moond_home()
   let paths : Array[String] = []
-  let line_counts : Array[Int32] = []
+  let offsets : Array[Int64] = []
   let mut idx : Int32 = 0
   while idx < 64 {
     let path = if use_err {
@@ -518,8 +755,9 @@ async fn cmd_logs(args : ArrayView[String]) -> Int32 {
     }
     if @fs.exists(path) {
       paths.push(path)
+      let file_sz = @fs.file_size(path) catch { _ => 0L }
+      offsets.push(file_sz)
       let lines = @fs.read_lines(path)
-      line_counts.push(lines.length())
       let start = if lines.length() > lines_limit {
         lines.length() - lines_limit
       } else {
@@ -548,17 +786,37 @@ async fn cmd_logs(args : ArrayView[String]) -> Int32 {
         @async.sleep(200)
         for p_idx = 0; p_idx < paths.length(); p_idx = p_idx + 1 {
           let path = paths[p_idx]
-          let lines = @fs.read_lines(path) catch { _ => [] }
-          let prev = line_counts[p_idx]
-          let start = if lines.length() < prev { 0 } else { prev }
-          for j = start; j < lines.length(); j = j + 1 {
-            if paths.length() > 1 {
-              println("[\{name}-\{p_idx}] \{lines[j]}")
-            } else {
-              println(lines[j])
-            }
+          let size = @fs.file_size(path) catch { _ => continue }
+          let prev_offset = offsets[p_idx]
+          let read_from = if size < prev_offset { 0L } else { prev_offset }
+          if size <= read_from {
+            offsets[p_idx] = size
+            continue
           }
-          line_counts[p_idx] = lines.length()
+          let chunk_opt : Bytes? = try {
+            let file = @fs.open(path, mode=@fs.ReadOnly)
+            defer file.close()
+            file.at(read_from).read()
+          } catch {
+            _ => None
+          }
+          match chunk_opt {
+            Some(bytes) if bytes.length() > 0 => {
+              offsets[p_idx] = read_from + bytes.length().to_int64()
+              let text = @utf8.decode_lossy(bytes)
+              for line in text.split("\n") {
+                let s = line.to_owned()
+                if s.length() > 0 {
+                  if paths.length() > 1 {
+                    println("[\{name}-\{p_idx}] \{s}")
+                  } else {
+                    println(s)
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
         }
       }
     }),
@@ -600,14 +858,18 @@ async fn main {
       0
     }
     "start" => cmd_start(exe_path, rest)
-    "ls" | "list" | "status" => cmd_ls()
+    "ls" | "list" | "status" => cmd_ls(rest)
+    "describe" | "desc" | "info" => cmd_describe(rest)
     "logs" => cmd_logs(rest)
     "flush" => cmd_flush(rest)
     "stop" => cmd_simple_name_action("stop", "/apps/stop", rest)
     "restart" => cmd_simple_name_action("restart", "/apps/restart", rest)
+    "reload" => cmd_reload(rest)
+    "scale" => cmd_scale(rest)
     "delete" | "rm" => cmd_simple_name_action("delete", "/apps/delete", rest)
     "save" => cmd_save()
     "resurrect" => cmd_resurrect(exe_path)
+    "startup" => cmd_startup(exe_path, rest)
     "kill" => cmd_kill()
     "version" | "--version" | "-v" => {
       println("moond \{VERSION}")

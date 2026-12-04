@@ -1,0 +1,202 @@
+///|
+test "path helpers build expected paths" {
+  let home = "/tmp/moond-test"
+  assert_eq(@protocol.logs_dir(home), "/tmp/moond-test/logs")
+  assert_eq(@protocol.daemon_pid_file(home), "/tmp/moond-test/daemon.pid")
+  assert_eq(@protocol.daemon_log_file(home), "/tmp/moond-test/daemon.log")
+  assert_eq(@protocol.daemon_token_file(home), "/tmp/moond-test/token")
+  assert_eq(@protocol.state_file(home), "/tmp/moond-test/state.json")
+  assert_eq(
+    @protocol.out_log_path(home, "api", 0),
+    "/tmp/moond-test/logs/api-0.out.log",
+  )
+  assert_eq(
+    @protocol.err_log_path(home, "api", 2),
+    "/tmp/moond-test/logs/api-2.err.log",
+  )
+  assert_eq(@protocol.daemon_base_url(19876), "http://127.0.0.1:19876")
+}
+
+///|
+test "generate_token produces unique 48-char hex tokens" {
+  let t1 = @protocol.generate_token()
+  let t2 = @protocol.generate_token()
+  assert_eq(t1.length(), 48)
+  assert_eq(t2.length(), 48)
+  assert_not_eq(t1, t2)
+}
+
+///|
+test "request structs round-trip through JSON parsers" {
+  let env : Map[String, String] = Map([])
+  env["PORT"] = "8080"
+  let start_req : @protocol.StartRequest = {
+    name: "api",
+    cmd: "/usr/bin/env",
+    args: ["-v"],
+    cwd: "/srv/api",
+    env,
+    instances: 3,
+    max_restarts: 10,
+    restart_delay_ms: 500,
+    min_uptime_ms: 5000L,
+    max_log_bytes: 1024L,
+  }
+  let start_bytes = @utf8.encode(@json.ToJson::to_json(start_req).stringify())
+  let decoded_start = @protocol.parse_start_request(start_bytes)
+  assert_eq(decoded_start.name, "api")
+  assert_eq(decoded_start.cmd, "/usr/bin/env")
+  assert_eq(decoded_start.args.length(), 1)
+  assert_eq(decoded_start.args[0], "-v")
+  assert_eq(decoded_start.cwd, "/srv/api")
+  assert_eq(decoded_start.env.get("PORT"), Some("8080"))
+  assert_eq(decoded_start.instances, 3)
+  assert_eq(decoded_start.max_restarts, 10)
+  assert_eq(decoded_start.restart_delay_ms, 500)
+  assert_eq(decoded_start.min_uptime_ms, 5000L)
+  assert_eq(decoded_start.max_log_bytes, 1024L)
+
+  let name_req : @protocol.NameRequest = { name: "worker", }
+  let decoded_name = @protocol.parse_name_request(
+    @utf8.encode(@json.ToJson::to_json(name_req).stringify()),
+  )
+  assert_eq(decoded_name.name, "worker")
+
+  let flush_req : @protocol.FlushRequest = { name: "", }
+  let decoded_flush = @protocol.parse_flush_request(
+    @utf8.encode(@json.ToJson::to_json(flush_req).stringify()),
+  )
+  assert_eq(decoded_flush.name, "")
+
+  let scale_req : @protocol.ScaleRequest = { name: "api", instances: 4, }
+  let decoded_scale = @protocol.parse_scale_request(
+    @utf8.encode(@json.ToJson::to_json(scale_req).stringify()),
+  )
+  assert_eq(decoded_scale.name, "api")
+  assert_eq(decoded_scale.instances, 4)
+
+  let reload_req : @protocol.ReloadRequest = { name: "api", wait_ms: 750, }
+  let decoded_reload = @protocol.parse_reload_request(
+    @utf8.encode(@json.ToJson::to_json(reload_req).stringify()),
+  )
+  assert_eq(decoded_reload.name, "api")
+  assert_eq(decoded_reload.wait_ms, 750)
+}
+
+///|
+test "parse_config_json parses object with apps and applies defaults" {
+  let cfg =
+    #|{
+    #|  "apps": [
+    #|    {
+    #|      "name": "web",
+    #|      "cmd": "./web.exe",
+    #|      "args": ["--port", "3000"],
+    #|      "cwd": "/app/web",
+    #|      "env": { "NODE_ENV": "prod", "DEBUG": "0" },
+    #|      "instances": 2,
+    #|      "max_restarts": 8,
+    #|      "restart_delay_ms": 250,
+    #|      "min_uptime_ms": 4000,
+    #|      "max_log_bytes": 2048
+    #|    },
+    #|    {
+    #|      "cmd": "./worker.exe"
+    #|    }
+    #|  ]
+    #|}
+  let reqs = @protocol.parse_config_json(cfg, "/default/dir")
+  assert_eq(reqs.length(), 2)
+
+  let web = reqs[0]
+  assert_eq(web.name, "web")
+  assert_eq(web.cmd, "./web.exe")
+  assert_eq(web.args.length(), 2)
+  assert_eq(web.cwd, "/app/web")
+  assert_eq(web.env.get("NODE_ENV"), Some("prod"))
+  assert_eq(web.env.get("DEBUG"), Some("0"))
+  assert_eq(web.instances, 2)
+  assert_eq(web.max_restarts, 8)
+  assert_eq(web.restart_delay_ms, 250)
+  assert_eq(web.min_uptime_ms, 4000L)
+  assert_eq(web.max_log_bytes, 2048L)
+
+  let worker = reqs[1]
+  assert_eq(worker.name, "./worker.exe")
+  assert_eq(worker.cwd, "/default/dir")
+  assert_eq(worker.instances, 1)
+  assert_eq(worker.max_restarts, @protocol.DEFAULT_MAX_RESTARTS)
+  assert_eq(worker.restart_delay_ms, @protocol.DEFAULT_RESTART_DELAY_MS)
+  assert_eq(worker.min_uptime_ms, @protocol.DEFAULT_MIN_UPTIME_MS)
+  assert_eq(worker.max_log_bytes, @protocol.DEFAULT_MAX_LOG_BYTES)
+}
+
+///|
+test "parse_config_json accepts top-level array" {
+  let cfg =
+    #|[{"name": "solo", "cmd": "/bin/true", "instances": 1}]
+  let reqs = @protocol.parse_config_json(cfg, ".")
+  assert_eq(reqs.length(), 1)
+  assert_eq(reqs[0].name, "solo")
+}
+
+///|
+test "parse_config_json rejects malformed or incomplete configs" {
+  let bad_cases = [
+    "{}", "{\"apps\": \"not-an-array\"}", "{\"apps\": [{\"name\": \"nocmd\"}]}",
+    "{\"apps\": [123]}", "not valid json", "42",
+  ]
+  for raw in bad_cases {
+    let failed = try {
+      ignore(@protocol.parse_config_json(raw, "."))
+      false
+    } catch {
+      _ => true
+    }
+    assert_true(failed)
+  }
+}
+
+///|
+test "parse_config_json allows empty apps array and ignores non-string env/args" {
+  let empty_reqs = @protocol.parse_config_json("{\"apps\": []}", ".")
+  assert_eq(empty_reqs.length(), 0)
+
+  let mixed =
+    #|{
+    #|  "apps": [
+    #|    {
+    #|      "name": "mixed",
+    #|      "cmd": "/bin/echo",
+    #|      "args": ["ok", 123, true],
+    #|      "env": { "STR": "yes", "NUM": 42 }
+    #|    }
+    #|  ]
+    #|}
+  let reqs = @protocol.parse_config_json(mixed, ".")
+  assert_eq(reqs.length(), 1)
+  assert_eq(reqs[0].args.length(), 1)
+  assert_eq(reqs[0].args[0], "ok")
+  assert_eq(reqs[0].env.get("STR"), Some("yes"))
+  assert_eq(reqs[0].env.get("NUM"), None)
+}
+
+///|
+test "request parsers fail on malformed json" {
+  let bad = @utf8.encode("{not-json")
+  let failed_start = try {
+    ignore(@protocol.parse_start_request(bad))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(failed_start)
+
+  let failed_scale = try {
+    ignore(@protocol.parse_scale_request(@utf8.encode("{\"name\":\"a\"}")))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(failed_scale)
+}

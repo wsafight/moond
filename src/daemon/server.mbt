@@ -132,6 +132,60 @@ async fn handle_request(
         }
       }
     }
+    (@http.Post, "/apps/reload") => {
+      let body = conn.read_all()
+      let parsed : Result[@protocol.ReloadRequest, Error] = Ok(
+        @protocol.parse_reload_request(body),
+      ) catch {
+        e => Err(e)
+      }
+      match parsed {
+        Err(e) =>
+          send_api_resp(
+            conn,
+            400,
+            "Bad Request",
+            false,
+            "invalid reload request: \{e}",
+          )
+        Ok(reload_req) => {
+          let (ok, message) = state.reload_app(
+            reload_req.name,
+            reload_req.wait_ms,
+          )
+          let code = if ok { 200 } else { 404 }
+          let reason = if ok { "OK" } else { "Not Found" }
+          send_api_resp(conn, code, reason, ok, message)
+        }
+      }
+    }
+    (@http.Post, "/apps/scale") => {
+      let body = conn.read_all()
+      let parsed : Result[@protocol.ScaleRequest, Error] = Ok(
+        @protocol.parse_scale_request(body),
+      ) catch {
+        e => Err(e)
+      }
+      match parsed {
+        Err(e) =>
+          send_api_resp(
+            conn,
+            400,
+            "Bad Request",
+            false,
+            "invalid scale request: \{e}",
+          )
+        Ok(scale_req) => {
+          let (ok, message) = state.scale_app(
+            scale_req.name,
+            scale_req.instances,
+          )
+          let code = if ok { 200 } else { 400 }
+          let reason = if ok { "OK" } else { "Bad Request" }
+          send_api_resp(conn, code, reason, ok, message)
+        }
+      }
+    }
     (@http.Post, "/apps/delete") => {
       let body = conn.read_all()
       let parsed : Result[@protocol.NameRequest, Error] = Ok(
@@ -247,6 +301,7 @@ pub async fn run_daemon(detach : Bool) -> Unit {
       shutting_down: false,
       group,
     }
+    state.start_log_rotation_loop()
     group.add_defer(async fn() nocancel {
       state.stop_all()
       server.close()

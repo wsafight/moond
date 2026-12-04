@@ -37,14 +37,14 @@ moond start / ls / logs / save ...
 目前官方扩展库（`moonbitlang/x`）与社区（mooncakes.io）均无完整的 POSIX / sysinfo 封装，因此 `moond` 将极少量系统调用收敛在独立的 `src/sys/stub.c` 中：
 
 1. **标准 Unix Daemonize（`setsid()`）**：`spawn_orphan` 不会自动创建新会话，通过 `setsid()` 彻底脱离控制终端。
-2. **进程号与信号探测（`getpid()` / `kill()`）**：用于记录 `daemon.pid`、检测锁文件进程是否存活以及向指定 PID 发送信号。
-3. **未来扩展边界**：
+2. **进程号与进程组清理（`getpid()` / `kill()` / `kill_group()`）**：用于记录 `daemon.pid`、检测锁文件进程是否存活，以及在停止 worker 时清理整个进程组（防止 shell 启动的孙进程残留）。
+3. **跨平台进程指标采集（`process_rss_bytes()` / `process_cpu_ms()`）**：在 macOS 上通过 `proc_pidinfo(PROC_PIDTASKINFO)`，在 Linux 上读取 `/proc/<pid>/statm` 与 `/proc/<pid>/stat` 获取实时 RSS 内存与累计 CPU 耗时。
+4. **未来扩展边界**：
    - 自定义信号回调（如收到 `SIGHUP` 热重载而不退出）需借助 `sigaction()`。
-   - 非 Linux 平台的 Cluster 端口分发可采用 `moond` 内置反向代理，或借助 `TcpServer::fd()` + Unix Domain Socket `SCM_RIGHTS` 传递 fd。
-   - 进程 CPU / 内存指标采集在 Linux 读取 `/proc/<pid>/stat`，在 macOS 调用 `proc_pidinfo`。
+   - 非 Linux 平台的 Cluster 单端口分发可采用 `moond` 内置反向代理，或借助 `TcpServer::fd()` + Unix Domain Socket `SCM_RIGHTS` 传递 fd。
 
 ## 崩溃重启与日志轮转策略
 
 - **稳定时长清零（`min_uptime_ms`）**：若 worker 连续稳定运行超过 `min_uptime_ms`（默认 10 秒）后才异常退出，则重置连续崩溃计数，避免长周期偶发崩溃累计触发永久停机。
 - **指数退避**：短时间连续崩溃时，重启等待按 `restart_delay_ms * 2^(n-1)` 递增（上限 30 秒），超过 `max_restarts` 后状态置为 `errored`。
-- **日志轮转**：每次实例启动或重启前检查日志文件大小，超过 `max_log_bytes` 时自动重命名为 `.1` 并重新创建新日志文件。
+- **运行时日志轮转与增量追踪**：Daemon 后台任务每 5 秒检查所有托管实例日志大小，达到 `max_log_bytes` 时自动执行 copytruncate（备份至 `.1` 并原地截断，避免已打开写入 fd 失效）；`moond logs -f` 通过 `File::at(offset)` 按字节偏移增量读取，并自动感知截断/轮转。
