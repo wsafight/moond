@@ -8,9 +8,9 @@ import {
   "moonbitlang/core/env",
   "moonbitlang/core/json",
   "moonbitlang/core/string",
-  "moond/moond/daemon",
-  "moond/moond/protocol",
-  "moond/moond/sys",
+  "wsafight/moond/daemon",
+  "wsafight/moond/protocol",
+  "wsafight/moond/sys",
 }
 
 supported_targets = "-all+native"

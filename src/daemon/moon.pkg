@@ -7,8 +7,8 @@ import {
   "moonbitlang/core/async/socket",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
-  "moond/moond/protocol",
-  "moond/moond/sys",
+  "wsafight/moond/protocol",
+  "wsafight/moond/sys",
 }
 
 supported_targets = "-all+native"

@@ -12,71 +12,138 @@ import { withBase } from '../../utils/url';
 >
   <section class="container hero">
     <div>
-      <div class="eyebrow">MoonBit Native · core/async · Single Binary</div>
+      <div class="eyebrow">
+        <span class="pulse-dot"></span>
+        <span>v0.1.0 · MoonBit Native · core/async</span>
+      </div>
       <h1>
         面向 MoonBit 的<br />
         <span class="gradient-text">轻量级原生进程管理器</span>
       </h1>
       <p>
-        编译为单个无外部运行时依赖的原生二进制。补齐 MoonBit 服务的多实例并发、滚动重启、动态扩缩容、实时内存指标、崩溃退避重启、日志落盘轮转、Token 鉴权控制面与状态持久化恢复。
+        编译为单个无外部运行时依赖的原生二进制。补齐 MoonBit 服务的多实例并发、滚动重启、健康探针、内存守卫、实时 CPU%/内存监控、文件监听自动重载与声明式配置热更新。
       </p>
+
+      <div class="install-bar">
+        <span><span class="prompt">$ </span><code>moon build --target native</code></span>
+        <button
+          class="copy-chip"
+          type="button"
+          data-copy-text="moon build --target native"
+          data-copied-label="已复制!"
+        >
+          复制
+        </button>
+      </div>
+
       <div class="cta-row">
         <a class="btn btn-primary" href={withBase('zh/docs/getting-started/')}>快速开始 →</a>
         <a class="btn btn-secondary" href={withBase('zh/docs/cli/')}>查看 CLI 参考</a>
-        <a class="btn btn-secondary" href={withBase('zh/docs/architecture/')}>架构与原理</a>
+        <a class="btn btn-secondary" href="https://github.com/wsafight/moond" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
       </div>
     </div>
 
-    <div class="terminal" aria-label="CLI 演示">
+    <div class="terminal" aria-label="交互式 CLI 演示">
       <div class="terminal-bar">
-        <span class="dot dot-r"></span>
-        <span class="dot dot-y"></span>
-        <span class="dot dot-g"></span>
-        <span>moond — zsh</span>
+        <div class="terminal-dots">
+          <span class="dot dot-r"></span>
+          <span class="dot dot-y"></span>
+          <span class="dot dot-g"></span>
+        </div>
+        <div class="terminal-tabs" role="tablist">
+          <button class="t-tab active" type="button" data-t-tab="start">start</button>
+          <button class="t-tab" type="button" data-t-tab="apply">apply</button>
+          <button class="t-tab" type="button" data-t-tab="monit">monit</button>
+        </div>
       </div>
-      <pre><code><span class="t-cmd">$ moond start --name api -i 2 -e PORT=8080 -- ./my-api</span>
+
+      <pre class="t-panel active" data-t-panel="start"><code><span class="t-cmd">$ moond start --name api -i 2 --max-memory-restart 512M -- ./my-api</span>
 <span class="t-ok">[moond] started 'api' (2 instance(s))</span>
 
 <span class="t-cmd">$ moond ls</span>
-<span class="t-dim">NAME   ID  PID    STATUS  RESTARTS  UPTIME  MEM    CMD</span>
-api    0   41021  <span class="t-ok">online</span>  0         12s     2.8MB  ./my-api
-api    1   41022  <span class="t-ok">online</span>  0         12s     2.8MB  ./my-api
+<span class="t-dim">NAME   ID  PID    STATUS  RESTARTS  UPTIME  CPU   MEM    CMD</span>
+api    0   41021  <span class="t-ok">online</span>  0         14s     0.2%  2.8MB  ./my-api
+api    1   41022  <span class="t-ok">online</span>  0         14s     0.1%  2.8MB  ./my-api
 
-<span class="t-cmd">$ moond reload api --wait-ms 500</span>
-<span class="t-ok">[moond] reloaded 'api' (2 instance(s) rolling)</span>
+<span class="t-cmd">$ moond reload api --wait 500</span>
+<span class="t-ok">[moond] reloaded 'api' (2 instance(s) rolling)</span></code></pre>
 
-<span class="t-cmd">$ moond save &amp;&amp; moond resurrect</span>
-<span class="t-ok">[moond] resurrected 1 app(s)</span></code></pre>
+      <pre class="t-panel" data-t-panel="apply"><code><span class="t-cmd">$ moond apply moond.json --env production</span>
+<span class="t-ok">[moond] updated &amp; reloaded 'api' (4 instance(s))</span>
+<span class="t-ok">[moond] started 'worker' (2 instance(s))</span>
+
+<span class="t-cmd">$ moond start --name dev --watch ./_build/app.exe -- ./_build/app.exe</span>
+<span class="t-ok">[moond] started 'dev' (1 instance(s))</span>
+<span class="t-dim"># 重新编译 app.exe 后自动防抖触发滚动重启</span>
+
+<span class="t-cmd">$ moond save &amp;&amp; moond startup systemd</span>
+<span class="t-ok">[moond] saved 3 app(s) to ~/.moond/state.json</span></code></pre>
+
+      <pre class="t-panel" data-t-panel="monit"><code><span class="t-accent">moond monit (v0.1.0) | daemon pid=40988 | Ctrl+C to exit</span>
+<span class="t-dim">Summary: apps=2  instances=4/4 online  total_cpu=0.6%  total_mem=11.2MB</span>
+<span class="t-dim">------------------------------------------------------------------------</span>
+<span class="t-dim">NAME     ID  PID    STATUS  HEALTH   CPU   MEM    RESTARTS  UPTIME</span>
+api      0   41021  <span class="t-ok">online</span>  <span class="t-ok">healthy</span>  0.2%  2.8MB  0         2m14s
+api      1   41022  <span class="t-ok">online</span>  <span class="t-ok">healthy</span>  0.2%  2.8MB  0         2m14s
+worker   0   41080  <span class="t-ok">online</span>  none     0.1%  2.8MB  0         1m02s
+worker   1   41081  <span class="t-ok">online</span>  none     0.1%  2.8MB  0         1m02s</code></pre>
+    </div>
+  </section>
+
+  <section class="container">
+    <div class="metrics-strip">
+      <div class="metric-card">
+        <div class="metric-value">~2.8 MB</div>
+        <div class="metric-label">单 Worker 极低 RSS 内存占用</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value">0 依赖</div>
+        <div class="metric-label">单个原生 Native 可执行文件</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value">31 + 26</div>
+        <div class="metric-label">单元测试与端到端回归测试</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value">macOS / Linux</div>
+        <div class="metric-label">基于 kqueue / epoll 原生异步</div>
+      </div>
     </div>
   </section>
 
   <section class="container section">
-    <h2 class="section-title">核心能力</h2>
-    <p class="section-desc">专为 MoonBit Native 服务部署打磨，开箱即用、零外部依赖。</p>
+    <h2 class="section-title">生产级核心能力</h2>
+    <p class="section-desc">专为 MoonBit Native 服务部署打磨，开箱即用、零外部运行时依赖。</p>
     <div class="grid-3">
       <div class="card">
+        <div class="card-icon">01</div>
         <h3>单二进制 CLI + Daemon</h3>
-        <p>首次执行 <code>moond start</code> 自动脱离终端拉起后台守护进程，配合锁文件防止并发重复启动。</p>
+        <p>首次 <code>moond start</code> 自动脱离终端拉起守护进程，配备锁文件防重与 <code>0600</code> Bearer Token 控制面鉴权。</p>
       </div>
       <div class="card">
-        <h3>控制面 Bearer Token 鉴权</h3>
-        <p>启动时自动生成 <code>0600</code> 权限随机令牌，本机 HTTP 控制接口全量校验，守住安全底线。</p>
+        <div class="card-icon">02</div>
+        <h3>滚动重载与健康检查探针</h3>
+        <p>零停机 <code>moond reload</code> 支持等待 <code>--health-url</code> / <code>--health-tcp</code> 就绪切流，运行期连续失活自动自愈。</p>
       </div>
       <div class="card">
-        <h3>滚动重启与动态扩缩容</h3>
-        <p>支持 <code>moond reload</code> 逐实例零停机替换与 <code>moond scale</code> 动态调整 worker 数量。</p>
+        <div class="card-icon">03</div>
+        <h3>内存守卫、退避与 Cron</h3>
+        <p>支持 <code>--max-memory-restart</code> 超限重启、<code>--min-uptime</code> 清零崩溃计数与 5 字段 <code>--cron-restart</code>。</p>
       </div>
       <div class="card">
-        <h3>稳定时长 + 指数退避重启</h3>
-        <p>运行满 <code>min-uptime</code> 自动清零连续崩溃计数，短时异常按指数退避，停止时按进程组清理。</p>
+        <div class="card-icon">04</div>
+        <h3>声明式热更新与文件监听</h3>
+        <p><code>moond apply moond.json --env prod</code> 自动同步新配置与实例数，<code>--watch</code> 用 64 位 FNV-1a 哈希防抖重载。</p>
       </div>
       <div class="card">
-        <h3>实时指标与开机自启模板</h3>
-        <p>支持 <code>ls --json</code> 与 <code>describe</code> 查看 RSS 内存与 CPU 指标，内置 <code>systemd</code> / <code>launchd</code> 模板。</p>
+        <div class="card-icon">05</div>
+        <h3>实时 Monit 面板与指标</h3>
+        <p><code>moond monit</code> 与 <code>ls --json</code> 实时展示 CPU%、RSS 与健康状态，支持 <code>all</code> 与 <code>name:id</code> 精细控制。</p>
       </div>
       <div class="card">
-        <h3>增量日志追踪与运行时轮转</h3>
-        <p>内置按字节偏移增量追踪的 <code>logs -f</code>、<code>flush</code> 清空以及后台自动 copytruncate 轮转。</p>
+        <div class="card-icon">06</div>
+        <h3>流式日志与开机自启模板</h3>
+        <p>尾部窗口 <code>logs -f</code>、<code>--time</code> 时间戳、<code>--merge-logs</code>、流式多份轮转，内置 <code>systemd</code> / <code>launchd</code> 模板。</p>
       </div>
     </div>
   </section>
