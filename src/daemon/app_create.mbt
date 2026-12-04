@@ -92,8 +92,19 @@ async fn DaemonState::start_app(
     },
     merge_logs: req.merge_logs,
     log_time: req.log_time,
+    proxy_port: req.proxy_port,
+    proxy_base_port: req.proxy_base_port,
+    proxy_rr: 0,
+    proxy_server: None,
+    proxy_task: None,
     op_lock: @async.Semaphore(1),
     instances,
+  }
+  if app.proxy_port > 0 {
+    let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+    if !proxy_ok {
+      return (false, proxy_err)
+    }
   }
   if app.watch.length() > 0 {
     app.watch_fingerprint = compute_watch_fingerprint(
@@ -168,6 +179,18 @@ async fn DaemonState::apply_app(
       }
       app.merge_logs = req.merge_logs
       app.log_time = req.log_time
+      let old_proxy_port = app.proxy_port
+      app.proxy_port = req.proxy_port
+      app.proxy_base_port = req.proxy_base_port
+      if old_proxy_port != app.proxy_port {
+        app.stop_proxy()
+        if app.proxy_port > 0 {
+          let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+          if !proxy_ok {
+            return (false, proxy_err)
+          }
+        }
+      }
       for inst in app.instances {
         let (out_log, err_log) = resolve_instance_logs(
           self.home,

@@ -7,6 +7,7 @@ async fn DaemonState::stop_app(
     let all_insts : Array[ManagedInstance] = []
     let mut count = 0
     for _, app in self.apps {
+      app.stop_proxy()
       for inst in app.instances {
         all_insts.push(inst)
       }
@@ -30,6 +31,7 @@ async fn DaemonState::stop_app(
             (false, "instance id \{id} out of range for '\{name}'")
           }
         None => {
+          app.stop_proxy()
           DaemonState::stop_instances_concurrent(app.instances)
           (true, "stopped '\{name}'")
         }
@@ -47,6 +49,7 @@ async fn DaemonState::restart_app(
     let all_insts : Array[ManagedInstance] = []
     let mut count = 0
     for _, app in self.apps {
+      app.stop_proxy()
       for inst in app.instances {
         all_insts.push(inst)
       }
@@ -54,6 +57,7 @@ async fn DaemonState::restart_app(
     }
     DaemonState::stop_instances_concurrent(all_insts)
     for _, app in self.apps {
+      ignore(self.start_app_proxy(app))
       for inst in app.instances {
         self.spawn_instance_loop(app, inst)
       }
@@ -79,6 +83,7 @@ async fn DaemonState::restart_app(
             (false, "instance id \{id} out of range for '\{name}'")
           }
         None => {
+          ignore(self.start_app_proxy(app))
           DaemonState::stop_instances_concurrent(app.instances)
           for inst in app.instances {
             self.spawn_instance_loop(app, inst)
@@ -229,6 +234,7 @@ async fn DaemonState::delete_app(
     let names : Array[String] = []
     let all_insts : Array[ManagedInstance] = []
     for name, app in self.apps {
+      app.stop_proxy()
       names.push(name)
       for inst in app.instances {
         all_insts.push(inst)
@@ -245,6 +251,7 @@ async fn DaemonState::delete_app(
     Some(app) => {
       app.op_lock.acquire()
       defer app.op_lock.release()
+      app.stop_proxy()
       DaemonState::stop_instances_concurrent(app.instances)
       self.apps.remove(target)
       (true, "deleted '\{target}'")

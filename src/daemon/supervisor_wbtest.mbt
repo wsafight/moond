@@ -67,6 +67,11 @@ fn make_test_app(
     log_retain: 3,
     merge_logs: false,
     log_time: false,
+    proxy_port: 0,
+    proxy_base_port: 0,
+    proxy_rr: 0,
+    proxy_server: None,
+    proxy_task: None,
     op_lock: @async.Semaphore(1),
     instances,
   }
@@ -153,6 +158,8 @@ async test "DaemonState rejects invalid start and missing app actions" {
       log_retain: 3,
       merge_logs: false,
       log_time: false,
+      proxy_port: 0,
+      proxy_base_port: 0,
     }
     let (ok1, _) = state.start_app(base_req)
     assert_false(ok1)
@@ -203,4 +210,32 @@ test "resolve_watch_path and is_ignored_watch_entry behave as expected" {
   assert_false(
     is_ignored_watch_entry("main.mbt", "/app/src/main.mbt", [".log"]),
   )
+}
+
+///|
+test "proxy port helpers and env injection work as expected" {
+  assert_eq(resolve_proxy_base_port(8080, 0), 8081)
+  assert_eq(resolve_proxy_base_port(8080, 18080), 18080)
+  let inst0 = make_test_inst(0)
+  inst0.status = "online"
+  inst0.health_status = "healthy"
+  let inst1 = make_test_inst(1)
+  inst1.status = "online"
+  inst1.health_status = "unhealthy"
+  let inst2 = make_test_inst(2)
+  inst2.status = "stopped"
+  let app = make_test_app("web", Map([]), [inst0, inst1, inst2])
+  app.proxy_port = 8080
+  app.proxy_base_port = 18080
+  let env0 = build_instance_env(app, inst0)
+  let env1 = build_instance_env(app, inst1)
+  assert_eq(env0.get("PORT"), Some("18080"))
+  assert_eq(env0.get("MOOND_WORKER_PORT"), Some("18080"))
+  assert_eq(env1.get("PORT"), Some("18081"))
+  // Prefer healthy online instances over unhealthy ones
+  let targets = collect_proxy_targets(app)
+  assert_eq(targets, [18080])
+  // If all online instances are unhealthy, fallback to all online
+  inst0.health_status = "unhealthy"
+  assert_eq(collect_proxy_targets(app), [18080, 18081])
 }

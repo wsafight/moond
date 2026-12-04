@@ -13,7 +13,7 @@
 ## 核心特性
 
 - **单二进制架构**：同一个二进制同时承担 CLI 客户端与后台守护进程（`moond daemon`），执行 `moond start` 时自动脱离终端拉起后台守护进程。
-- **多实例托管、滚动重启与动态扩缩容**：支持 `-i <n>`、`moond reload <name>` 逐实例零停机滚动重启、`moond scale <name> <n>` 动态扩缩容，并自动注入 `MOOND_APP_NAME`、`MOOND_INSTANCE_ID`、`MOOND_INSTANCES`。
+- **多实例托管、滚动重启、动态扩缩容与内置 TCP 反代**：支持 `-i <n>`、`moond reload <name>` 逐实例零停机滚动重启、`moond scale <name> <n>` 动态扩缩容、可选 `--proxy-port <port>` 启用内置四层轮询负载均衡（自动注入 `PORT` / `MOOND_WORKER_PORT`），并自动注入 `MOOND_APP_NAME`、`MOOND_INSTANCE_ID`、`MOOND_INSTANCES`。
 - **生产级自愈与守卫**：支持 `--min-uptime`、`--restart-delay`、`--max-restarts`、`--kill-timeout`、`--max-memory-restart`（如 `512M` 内存超限自动重启）、HTTP/TCP 健康探针（`--health-url` / `--health-tcp`，滚动重启就绪等待 + 异常自动自愈）以及 5 字段 `--cron-restart` 定时重启。
 - **实时监控面板与运维输出**：`moond ls` 与 `moond monit` 实时展示每个实例的 CPU%、RSS 内存与健康状态，支持 `ls --json`、`describe <name>`、`all` / `<name>:<id>` 快捷操作与 `startup [systemd|launchd]`。
 - **声明式配置热更新与状态持久化**：支持对 `moond.json` 直接执行 `start` / `apply`（`startOrReload`，自动同步变更的 `env`/`args`/`instances` 并滚动生效）/ `reload` / `restart` / `stop` / `delete`，支持 `--only` 与 `--env`。

@@ -262,6 +262,16 @@ async fn cmd_describe(args : ArrayView[String]) -> Int32 {
           )
         }
       }
+      if app.proxy_port > 0 {
+        let base = if app.proxy_base_port > 0 {
+          app.proxy_base_port
+        } else {
+          app.proxy_port + 1
+        }
+        println(
+          "  tcp_proxy:      0.0.0.0:\{app.proxy_port} -> workers 127.0.0.1:\{base}..(\{base + app.instances.length() - 1})",
+        )
+      }
       println("  instances:      \{app.instances.length()}")
       for inst in app.instances {
         let uptime = format_uptime(resp.now_ms, inst.started_at, inst.status)

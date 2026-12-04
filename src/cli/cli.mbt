@@ -54,6 +54,8 @@ fn print_help() -> Unit {
       #|  --watch [path]             Watch file/dir changes and auto-reload (repeatable)
       #|  --ignore-watch <pattern>   Ignore matching watch paths (repeatable)
       #|  --watch-delay <ms>         Debounce delay before auto-reload (default: 500)
+      #|  --proxy-port <port>        Built-in TCP reverse proxy port for multi-instance LB
+      #|  --proxy-base-port <port>   First worker PORT for TCP proxy (default: proxy_port + 1)
       #|  --only <name>              Filter a single app when operating on moond.json
       #|  --                         Stop parsing moond options
       #|

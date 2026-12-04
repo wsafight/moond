@@ -141,6 +141,8 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
   let mut log_retain = @protocol.DEFAULT_LOG_RETAIN
   let mut merge_logs = false
   let mut log_time = false
+  let mut proxy_port : Int32 = 0
+  let mut proxy_base_port : Int32 = 0
   let cmd_parts : Array[String] = []
   let mut passthrough = false
   let mut i = 0
@@ -307,6 +309,34 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     } else if arg == "--time" {
       log_time = true
       i = i + 1
+    } else if arg == "--proxy-port" && i + 1 < args.length() {
+      let parsed = @string.parse_int(args[i + 1]) catch {
+        _ => {
+          eprintln("[moond] error: invalid --proxy-port value '\{args[i + 1]}'")
+          return 1
+        }
+      }
+      if parsed <= 0 || parsed > 65535 {
+        eprintln("[moond] error: --proxy-port must be between 1 and 65535")
+        return 1
+      }
+      proxy_port = parsed
+      i = i + 2
+    } else if arg == "--proxy-base-port" && i + 1 < args.length() {
+      let parsed = @string.parse_int(args[i + 1]) catch {
+        _ => {
+          eprintln(
+            "[moond] error: invalid --proxy-base-port value '\{args[i + 1]}'",
+          )
+          return 1
+        }
+      }
+      if parsed <= 0 || parsed > 65535 {
+        eprintln("[moond] error: --proxy-base-port must be between 1 and 65535")
+        return 1
+      }
+      proxy_base_port = parsed
+      i = i + 2
     } else if cmd_parts.length() == 0 && arg.has_prefix("-") {
       eprintln(
         "[moond] error: unknown option '\{arg}' (use '--' before command arguments)",
@@ -372,6 +402,8 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     log_retain,
     merge_logs,
     log_time,
+    proxy_port,
+    proxy_base_port,
   }
   let (ok, msg) = post_api(port, "/apps/start", @json.ToJson::to_json(req))
   if ok {

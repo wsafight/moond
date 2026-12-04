@@ -15,7 +15,7 @@ section: Guide
 | `moond ls [--json]` / `list` / `status` | List all apps and instances with PID, status, live CPU%, RSS memory, restarts, and uptime; `--json` outputs raw JSON |
 | `moond monit [--once]` / `top` | Live ANSI terminal monitor displaying CPU%, RSS memory, health status, and summary |
 | `moond describe <name>` / `info` | Show full config, env vars, watch/health/memory settings, log paths, and per-instance metrics |
-| `moond logs <name> [-n <lines>] [--err] [-f]` | Show or incrementally follow stdout/stderr logs |
+| `moond logs <name\|name:id> [-n <lines>] [--err] [-f]` | Show or incrementally follow stdout/stderr logs for an app or single instance |
 | `moond flush [name\|all]` | Truncate logs for one app or all apps |
 | `moond restart <name\|name:id\|all\|config.json> [--only <name>]` | Restart app(s) or a single instance |
 | `moond reload <name\|name:id\|all\|config.json> [--only <name>] [--wait <ms>]` | Zero-downtime rolling reload (waits for health probe if configured) |
@@ -53,6 +53,8 @@ section: Guide
 | `--watch [path]` | Off | Watch file or directory changes and auto rolling-reload (repeatable; defaults to `cwd`) |
 | `--ignore-watch <pattern>` | `.git`, `node_modules`, `.mooncakes` | Ignore matching watch paths (repeatable) |
 | `--watch-delay <ms>` | `500` | Debounce delay in ms before triggering auto-reload |
+| `--proxy-port <port>` | Off | Enable built-in TCP reverse proxy to round-robin traffic across online workers |
+| `--proxy-base-port <port>` | `proxy_port + 1` | Starting worker port assigned by the built-in TCP reverse proxy |
 | `--only <name>` | All apps | Filter a single app when running config file commands |
 
 ## Injected Worker Environment Variables
@@ -62,6 +64,7 @@ section: Guide
 - `MOOND_APP_NAME`: Application name
 - `MOOND_INSTANCE_ID`: Zero-based instance index (`0`, `1`, ...)
 - `MOOND_INSTANCES`: Total instance count for the app
+- `MOOND_WORKER_PORT` / `PORT`: Injected when `--proxy-port` (or `proxy_port` in `moond.json`) is enabled, set to `proxy_base_port + MOOND_INSTANCE_ID`
 
 ## Declarative Config (`moond.json`)
 

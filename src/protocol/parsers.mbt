@@ -337,6 +337,8 @@ pub fn parse_config_json(
             "log_time",
             json_bool_or(obj, "time", false),
           ),
+          proxy_port: json_int_or(obj, "proxy_port", 0),
+          proxy_base_port: json_int_or(obj, "proxy_base_port", 0),
         })
       }
       _ => fail("each entry in 'apps' must be a JSON object")

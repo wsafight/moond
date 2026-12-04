@@ -24,6 +24,8 @@ pub(all) struct StartRequest {
   log_retain : Int32
   merge_logs : Bool
   log_time : Bool
+  proxy_port : Int32
+  proxy_base_port : Int32
 }
 
 ///|
@@ -101,6 +103,8 @@ pub(all) struct AppInfo {
   log_retain : Int32
   merge_logs : Bool
   log_time : Bool
+  proxy_port : Int32
+  proxy_base_port : Int32
   instances : Array[InstanceInfo]
 }
 

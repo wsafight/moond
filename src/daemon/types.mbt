@@ -44,6 +44,11 @@ priv struct ManagedApp {
   mut log_retain : Int32
   mut merge_logs : Bool
   mut log_time : Bool
+  mut proxy_port : Int32
+  mut proxy_base_port : Int32
+  mut proxy_rr : Int32
+  mut proxy_server : @socket.TcpServer?
+  mut proxy_task : @async.Task[Unit]?
   op_lock : @async.Semaphore
   instances : Array[ManagedInstance]
 }
@@ -109,6 +114,8 @@ fn ManagedApp::to_info(self : ManagedApp) -> @protocol.AppInfo {
     log_retain: self.log_retain,
     merge_logs: self.merge_logs,
     log_time: self.log_time,
+    proxy_port: self.proxy_port,
+    proxy_base_port: self.proxy_base_port,
     instances: self.instances.map(fn(inst) { inst.to_info() }),
   }
 }
@@ -139,6 +146,8 @@ fn ManagedApp::to_start_request(self : ManagedApp) -> @protocol.StartRequest {
     log_retain: self.log_retain,
     merge_logs: self.merge_logs,
     log_time: self.log_time,
+    proxy_port: self.proxy_port,
+    proxy_base_port: self.proxy_base_port,
   }
 }
 
@@ -174,5 +183,10 @@ fn build_instance_env(
   merged["MOOND_APP_NAME"] = app.name
   merged["MOOND_INSTANCE_ID"] = "\{inst.id}"
   merged["MOOND_INSTANCES"] = "\{app.instances.length()}"
+  if app.proxy_port > 0 {
+    let worker_port = worker_proxy_port(app, inst.id)
+    merged["MOOND_WORKER_PORT"] = "\{worker_port}"
+    merged["PORT"] = "\{worker_port}"
+  }
   merged
 }

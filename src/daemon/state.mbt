@@ -113,6 +113,7 @@ async fn DaemonState::stop_all(self : DaemonState) -> Unit nocancel {
   self.shutting_down = true
   let all_insts : Array[ManagedInstance] = []
   for _, app in self.apps {
+    app.stop_proxy()
     for inst in app.instances {
       all_insts.push(inst)
     }

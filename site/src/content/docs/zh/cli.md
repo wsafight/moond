@@ -15,7 +15,7 @@ section: 使用指南
 | `moond ls [--json]` / `list` / `status` | 查看所有应用与实例的 PID、状态、实时 CPU%、内存（RSS）、重启次数与运行时长；`--json` 输出原始 JSON |
 | `moond monit [--once]` / `top` | 实时 ANSI 终端监控面板（CPU%、内存、健康状态与汇总栏） |
 | `moond describe <name>` / `info` | 查看单个应用的完整配置、环境变量、监听/探针/内存策略、日志路径与各实例指标 |
-| `moond logs <name> [-n <lines>] [--err] [-f]` | 查看或按字节偏移增量追踪应用日志 |
+| `moond logs <name\|name:id> [-n <lines>] [--err] [-f]` | 查看或按字节偏移增量追踪应用（或单实例）日志 |
 | `moond flush [name\|all]` | 清空指定应用（或全部应用）的日志文件 |
 | `moond restart <name\|name:id\|all\|config.json> [--only <name>]` | 重启指定应用、单个实例、全部应用或配置文件 |
 | `moond reload <name\|name:id\|all\|config.json> [--only <name>] [--wait <ms>]` | 逐实例零停机滚动重启（配置探针时自动等待就绪） |
@@ -53,6 +53,8 @@ section: 使用指南
 | `--watch [path]` | 关闭 | 监听文件或目录变化并自动防抖滚动重启（可重复传入，默认监听 `cwd`） |
 | `--ignore-watch <pattern>` | `.git`、`node_modules`、`.mooncakes` | 忽略匹配的监听路径（可重复传入） |
 | `--watch-delay <ms>` | `500` | 检测到变更后的防抖等待时间（毫秒） |
+| `--proxy-port <port>` | 关闭 | 启用内置 TCP 反向代理端口，自动轮询分发流量至各在线 worker |
+| `--proxy-base-port <port>` | `proxy_port + 1` | 内置 TCP 反向代理分配给 worker 的起始监听端口 |
 | `--only <name>` | 全部应用 | 对 `moond.json` 执行命令时仅操作指定应用 |
 
 ## 自动注入的 Worker 环境变量
@@ -62,6 +64,7 @@ section: 使用指南
 - `MOOND_APP_NAME`：应用名称
 - `MOOND_INSTANCE_ID`：当前实例编号（从 `0` 开始）
 - `MOOND_INSTANCES`：该应用总实例数
+- `MOOND_WORKER_PORT` / `PORT`：仅在启用 `--proxy-port`（或 `moond.json` 中配置 `proxy_port`）时注入，值为 `proxy_base_port + MOOND_INSTANCE_ID`
 
 ## 声明式配置文件（`moond.json`）
 

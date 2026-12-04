@@ -15,18 +15,18 @@ section: 设计与原理
 ## 平台行为差异
 
 - **`SO_REUSEPORT` 负载均衡**：`moonbitlang/core/async/socket` 的 `reuse_port_lb=true` **仅在 Linux 生效**（macOS / BSD / Windows 上会被忽略），且要求 worker 自身开启该选项。
-- **跨平台回退方案**：开发机（macOS）与生产环境（Linux）存在差异。对于不支持 `SO_REUSEPORT` 或无法修改监听代码的普通服务，可通过反代转发或环境变量端口偏移（基于 `MOOND_INSTANCE_ID`）配合上游负载均衡使用。
+- **跨平台内置 TCP 反向代理**：针对开发机（macOS）或未开启 `SO_REUSEPORT` 的普通服务，`moond` 内置了四层 TCP 反向代理（`--proxy-port` / `--proxy-base-port`）。开启后会自动为每个 worker 注入递增的 `PORT` 与 `MOOND_WORKER_PORT`，并在 daemon 内以轮询 + 健康感知 + 连接失败自动切换的方式分发流量。
 
 ## 风险与注意事项
 
 - **标准库演进风险**：`moonbitlang/core/async` 仍在持续演进（例如自定义信号处理仍在官方规划中），后续随 MoonBit 版本升级可能需要小幅适配 API。
 - **C FFI 边界控制**：所有平台相关的 C 代码均收敛在 `src/sys/` 内，核心调度逻辑保持纯 MoonBit 实现，以降低维护与跨平台构建成本。
 
-## 后续路线图（P1）
+## 路线图与里程碑（P0 & P1 已全部完成）
 
-在当前已完成的全部 P0 核心能力（Token 鉴权、稳定时长 + 指数退避重启、环境变量与实例 ID 注入、`moond.json`、状态持久化、`logs -f` 与日志轮转）之上，后续按需推进：
+在 P0 核心能力（Token 鉴权、稳定时长 + 指数退避重启、环境变量与实例 ID 注入、`moond.json`、状态持久化、`logs -f` 与日志轮转）之上，原定 P1 路线图已全部落地：
 
-1. **零停机滚动重启（`moond reload`）**：多实例逐个平滑重启，避免服务中断。
-2. **进程 CPU / 内存指标采集**：在 `moond ls` 中实时展示每个 worker 的资源占用。
-3. **系统服务集成**：一键生成 `systemd` / `launchd` 开机自启配置。
-4. **内置 TCP 反代**：为 macOS 或未开启 `SO_REUSEPORT` 的服务提供开箱即用的多实例流量分发。
+- [x] **零停机滚动重启（`moond reload`）**：多实例逐个平滑重启，配置健康探针时自动等待就绪。
+- [x] **进程 CPU / 内存指标采集**：在 `moond ls`、`moond monit`、`moond describe` 中实时展示每个 worker 的 CPU% 与 RSS 内存（支持 macOS / Linux / Windows）。
+- [x] **系统服务集成（`moond startup`）**：一键生成规范化绝对路径的 `systemd` / `launchd` 开机自启配置。
+- [x] **内置 TCP 反向代理（`--proxy-port`）**：为 macOS 或未开启 `SO_REUSEPORT` 的服务提供开箱即用的多实例轮询负载均衡与故障切换。

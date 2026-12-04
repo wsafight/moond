@@ -380,7 +380,34 @@ sleep 0.2
 "$BIN" ls | grep -q "No apps running"
 echo "single instance (name:id) and all shortcut verified"
 
-echo "=== 26. final kill ==="
+echo "=== 26. built-in TCP reverse proxy (--proxy-port) ==="
+PROXY_PORT=$((MOOND_PORT + 100))
+"$BIN" start --name proxyweb -i 2 --proxy-port "$PROXY_PORT" -- python3 -c '
+import http.server, os
+inst = os.environ.get("MOOND_INSTANCE_ID", "?")
+port = int(os.environ.get("PORT", "0"))
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = f"worker={inst} port={port}\n".encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args): pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+'
+sleep 0.6
+"$BIN" describe proxyweb | grep -q "tcp_proxy:"
+RESP1=$(curl -s "http://127.0.0.1:${PROXY_PORT}/")
+RESP2=$(curl -s "http://127.0.0.1:${PROXY_PORT}/")
+ALL_PROXY_RESPS="${RESP1} ${RESP2}"
+echo "Proxy responses: ${ALL_PROXY_RESPS}"
+echo "$ALL_PROXY_RESPS" | grep -q "worker=0"
+echo "$ALL_PROXY_RESPS" | grep -q "worker=1"
+"$BIN" delete proxyweb
+echo "built-in TCP reverse proxy verified"
+
+echo "=== 27. final kill ==="
 "$BIN" kill
 sleep 0.3
 "$BIN" ls
