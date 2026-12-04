@@ -46,15 +46,28 @@ moond describe demo
 ## Follow Logs, Scale & Rolling Reload
 
 ```bash
-# Show recent logs or follow incrementally
+# Show recent logs, follow incrementally, or filter a single instance
 moond logs demo -n 20
 moond logs demo -f
+moond logs demo:0 -f
+
+# Open live ANSI terminal monitor
+moond monit
 
 # Dynamically scale instances
 moond scale demo 4
 
 # Zero-downtime rolling reload
-moond reload demo --wait-ms 500
+moond reload demo --wait 500
+```
+
+## Built-in TCP Reverse Proxy (Cross-Platform Load Balancing)
+
+On macOS or for services without `SO_REUSEPORT`, enable `--proxy-port` to expose a single front-end TCP port. `moond` automatically injects sequential `PORT` / `MOOND_WORKER_PORT` values into each worker and round-robins connections across healthy online instances:
+
+```bash
+moond start --name web -i 2 --proxy-port 8080 -- ./my-http-server
+moond describe web
 ```
 
 ## Persist & Restore Across Restarts

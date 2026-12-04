@@ -21,7 +21,7 @@ import { withBase } from '../utils/url';
         <span class="gradient-text">Process Manager for MoonBit</span>
       </h1>
       <p>
-        Compiles to a single zero-dependency native executable. Supervise multi-instance MoonBit services with rolling reloads, health probes, memory guards, live CPU%/RSS monitoring, file watching, and declarative hot-updates.
+        Compiles to a single zero-dependency native executable. Supervise multi-instance MoonBit services with a built-in TCP reverse proxy, rolling reloads, health probes, memory guards, live CPU%/RSS monitoring, and declarative hot-updates.
       </p>
 
       <div class="install-bar">
@@ -52,6 +52,7 @@ import { withBase } from '../utils/url';
         </div>
         <div class="terminal-tabs" role="tablist">
           <button class="t-tab active" type="button" data-t-tab="start">start</button>
+          <button class="t-tab" type="button" data-t-tab="proxy">proxy</button>
           <button class="t-tab" type="button" data-t-tab="apply">apply</button>
           <button class="t-tab" type="button" data-t-tab="monit">monit</button>
         </div>
@@ -67,6 +68,17 @@ api    1   41022  <span class="t-ok">online</span>  0         14s     0.1%  2.8M
 
 <span class="t-cmd">$ moond reload api --wait 500</span>
 <span class="t-ok">[moond] reloaded 'api' (2 instance(s) rolling)</span></code></pre>
+
+      <pre class="t-panel" data-t-panel="proxy"><code><span class="t-cmd">$ moond start --name web -i 2 --proxy-port 8080 -- ./my-http-server</span>
+<span class="t-ok">[moond] started 'web' (2 instance(s))</span>
+<span class="t-dim"># Auto-injects PORT=8081 / 8082 per worker and load-balances 0.0.0.0:8080</span>
+
+<span class="t-cmd">$ curl -s http://127.0.0.1:8080 &amp;&amp; curl -s http://127.0.0.1:8080</span>
+<span class="t-ok">worker=0 port=8081</span>
+<span class="t-ok">worker=1 port=8082</span>
+
+<span class="t-cmd">$ moond describe web | grep tcp_proxy</span>
+  <span class="t-accent">tcp_proxy:</span>      0.0.0.0:8080 -&gt; workers 127.0.0.1:8081..8082</code></pre>
 
       <pre class="t-panel" data-t-panel="apply"><code><span class="t-cmd">$ moond apply moond.json --env production</span>
 <span class="t-ok">[moond] updated &amp; reloaded 'api' (4 instance(s))</span>
@@ -101,7 +113,7 @@ worker   1   41081  <span class="t-ok">online</span>  none     0.1%  2.8MB  0   
         <div class="metric-label">Single native executable</div>
       </div>
       <div class="metric-card">
-        <div class="metric-value">31 + 26</div>
+        <div class="metric-value">36 + 27</div>
         <div class="metric-label">Unit &amp; E2E automated tests</div>
       </div>
       <div class="metric-card">
@@ -122,8 +134,8 @@ worker   1   41081  <span class="t-ok">online</span>  none     0.1%  2.8MB  0   
       </div>
       <div class="card">
         <div class="card-icon">02</div>
-        <h3>Rolling Reload &amp; Health Probes</h3>
-        <p>Zero-downtime <code>moond reload</code> waits for <code>--health-url</code> / <code>--health-tcp</code> readiness and auto-heals unhealthy services.</p>
+        <h3>Built-in TCP Proxy &amp; Reloads</h3>
+        <p>Load-balance multi-instance apps via <code>--proxy-port</code> and perform zero-downtime <code>moond reload</code> with <code>--health-url</code> / <code>--health-tcp</code>.</p>
       </div>
       <div class="card">
         <div class="card-icon">03</div>
@@ -151,18 +163,34 @@ worker   1   41081  <span class="t-ok">online</span>  none     0.1%  2.8MB  0   
   <section class="container section">
     <h2 class="section-title">Documentation</h2>
     <p class="section-desc">Explore structured guides covering setup, CLI commands, architecture, and design trade-offs.</p>
-    <div class="grid-3">
-      <a class="card" href={withBase('docs/getting-started/')}>
-        <h3>01 · Getting Started</h3>
-        <p>Build the native binary, launch your first multi-instance app, and test logs and state recovery.</p>
+    <div class="grid-2">
+      <a class="card doc-card" href={withBase('docs/getting-started/')}>
+        <div>
+          <div class="doc-card-meta"><span>01 · GUIDE</span><span class="doc-card-arrow">→</span></div>
+          <h3>Getting Started</h3>
+          <p>Build the native binary, launch multi-instance apps with built-in TCP proxying, and test logs and recovery.</p>
+        </div>
       </a>
-      <a class="card" href={withBase('docs/cli/')}>
-        <h3>02 · CLI &amp; Config Reference</h3>
-        <p>Full reference for all subcommands, start flags, injected env vars, and <code>moond.json</code>.</p>
+      <a class="card doc-card" href={withBase('docs/cli/')}>
+        <div>
+          <div class="doc-card-meta"><span>02 · REFERENCE</span><span class="doc-card-arrow">→</span></div>
+          <h3>CLI &amp; Config Reference</h3>
+          <p>Full reference for all subcommands, start flags, injected env vars, and <code>moond.json</code>.</p>
+        </div>
       </a>
-      <a class="card" href={withBase('docs/architecture/')}>
-        <h3>03 · Architecture &amp; Positioning</h3>
-        <p>Learn how <code>moonbitlang/core/async</code>, the thin C FFI layer, and cross-platform networking work.</p>
+      <a class="card doc-card" href={withBase('docs/architecture/')}>
+        <div>
+          <div class="doc-card-meta"><span>03 · DESIGN</span><span class="doc-card-arrow">→</span></div>
+          <h3>Architecture &amp; Implementation</h3>
+          <p>Explore the single-binary daemon, <code>moonbitlang/core/async</code> primitives, security hardening, and thin C FFI.</p>
+        </div>
+      </a>
+      <a class="card doc-card" href={withBase('docs/positioning/')}>
+        <div>
+          <div class="doc-card-meta"><span>04 · ROADMAP</span><span class="doc-card-arrow">→</span></div>
+          <h3>Positioning &amp; Roadmap</h3>
+          <p>Understand scope, macOS vs. Linux networking trade-offs, and the completed P1 roadmap.</p>
+        </div>
       </a>
     </div>
   </section>

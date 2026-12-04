@@ -7,10 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Built-in TCP Reverse Proxy**: Added `--proxy-port <port>` and `--proxy-base-port <port>` (CLI & `moond.json`) for cross-platform multi-instance L4 round-robin load balancing with healthy-instance preference, automatic failover, and automatic `PORT` / `MOOND_WORKER_PORT` worker injection.
+- **Single-Instance Log Filtering**: `moond logs <name:id>` now supports targeting an individual instance, removes the 64-instance limit, and buffers incomplete lines during `-f` streaming.
+
 ### Fixed
+- **Daemon Startup & Concurrency Safety**: Bind the HTTP control-plane port before writing `token` and `daemon.pid`; add per-app `Semaphore` locking across lifecycle mutations; make `save_state` atomic via temporary file rename; use constant-time Bearer token comparison and strict app name validation (`[A-Za-z0-9._-]`).
+- **Reliability & Timeouts**: Enforce a 3s timeout on HTTP/TCP health checks, spawn cron/watch reloads asynchronously without blocking background loops, fix copytruncate handling for `--merge-logs`, and capture local time atomically in `src/sys`.
+- **CLI Robustness**: Propagate `apply --wait` end-to-end, route CLI errors to `stderr`, validate numeric flags and unknown options, catch HTTP/JSON errors in `ls`/`monit`/`describe`, and canonicalize paths + XML-escape `launchd` plists in `startup`.
 - Use absolute GitHub URLs in `README.md` and `README.zh-CN.md` to avoid raw asset encoding issues on `mooncakes.io`.
 
 ### Changed
+- Upgraded the Astro documentation site with a 3-column docs layout, scroll-spied right-hand table of contents, interactive `proxy` terminal demo, responsive table wrappers, and updated architecture/roadmap guides.
 - Added `mooncakes.io` badges, `moon add wsafight/moond` install bar, and links to `README.md`, `README.zh-CN.md`, and the Astro documentation site.
 
 ## [0.1.0] - 2026-12-04

@@ -3,13 +3,20 @@ import BaseLayout from './BaseLayout.astro';
 import { withBase } from '../utils/url';
 import type { CollectionEntry } from 'astro:content';
 
+interface Heading {
+  depth: number;
+  slug: string;
+  text: string;
+}
+
 interface Props {
   entry: CollectionEntry<'docs'>;
   allDocs: CollectionEntry<'docs'>[];
   lang: 'en' | 'zh';
+  headings?: Heading[];
 }
 
-const { entry, allDocs, lang } = Astro.props;
+const { entry, allDocs, lang, headings = [] } = Astro.props;
 const isZh = lang === 'zh';
 const slugOf = (id: string) => id.replace(/^(en|zh)\//, '');
 const docsPrefix = isZh ? 'zh/docs/' : 'docs/';
@@ -29,16 +36,23 @@ const currentIdx = sorted.findIndex((d) => d.id === entry.id);
 const prevDoc = currentIdx > 0 ? sorted[currentIdx - 1] : null;
 const nextDoc = currentIdx >= 0 && currentIdx < sorted.length - 1 ? sorted[currentIdx + 1] : null;
 const currentSlug = slugOf(entry.id);
+const tocHeadings = headings.filter((h) => h.depth >= 2 && h.depth <= 3);
+const activeNav =
+  currentSlug === 'cli'
+    ? 'cli'
+    : currentSlug === 'architecture'
+      ? 'architecture'
+      : 'docs';
 ---
 
 <BaseLayout
   title={`${entry.data.title} · moond ${isZh ? '文档' : 'Docs'}`}
   description={entry.data.description}
-  activeNav="docs"
+  activeNav={activeNav}
   lang={lang}
   switchHref={`${otherPrefix}${currentSlug}/`}
 >
-  <div class="container docs-shell">
+  <div class={`container docs-shell ${tocHeadings.length > 0 ? 'has-toc' : ''}`}>
     <aside class="docs-sidebar" aria-label={isZh ? '文档导航' : 'Documentation navigation'}>
       {[...groups.entries()].map(([section, docs]) => (
         <div class="sidebar-group">
@@ -61,6 +75,7 @@ const currentSlug = slugOf(entry.id);
 
     <article class="doc-article">
       <header class="doc-header">
+        <div class="doc-kicker">{entry.data.section || (isZh ? '文档' : 'Docs')}</div>
         <h1>{entry.data.title}</h1>
         <p>{entry.data.description}</p>
       </header>
@@ -78,7 +93,7 @@ const currentSlug = slugOf(entry.id);
         </div>
         <div>
           {nextDoc && (
-            <a class="pager-link" href={withBase(`${docsPrefix}${slugOf(nextDoc.id)}/`)}>
+            <a class="pager-link pager-next" href={withBase(`${docsPrefix}${slugOf(nextDoc.id)}/`)}>
               <span class="pager-dir">{isZh ? '下一篇 →' : 'Next →'}</span>
               <span class="pager-title">{nextDoc.data.title}</span>
             </a>
@@ -86,5 +101,20 @@ const currentSlug = slugOf(entry.id);
         </div>
       </nav>
     </article>
+
+    {tocHeadings.length > 0 && (
+      <aside class="docs-toc" aria-label={isZh ? '本页目录' : 'On this page'}>
+        <div class="toc-title">{isZh ? '本页目录' : 'On this page'}</div>
+        <ul class="toc-list">
+          {tocHeadings.map((h) => (
+            <li class={h.depth === 3 ? 'toc-sub' : ''}>
+              <a href={`#${h.slug}`} data-toc-slug={h.slug}>
+                {h.text}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </aside>
+    )}
   </div>
 </BaseLayout>

@@ -79,9 +79,16 @@ section: 使用指南
       "args": ["--port", "8080"],
       "cwd": ".",
       "env": {
+        "APP_ENV": "development"
+      },
+      "env_production": {
         "APP_ENV": "production"
       },
       "instances": 4,
+      "proxy_port": 8080,
+      "proxy_base_port": 18080,
+      "health_url": "http://127.0.0.1:8080/health",
+      "max_memory_restart": "512M",
       "max_restarts": 15,
       "restart_delay_ms": 1000,
       "min_uptime_ms": 10000,

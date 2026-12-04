@@ -5,7 +5,7 @@ import { withBase } from '../utils/url';
 interface Props {
   title: string;
   description?: string;
-  activeNav?: 'home' | 'docs';
+  activeNav?: 'home' | 'docs' | 'cli' | 'architecture';
   lang?: 'en' | 'zh';
   switchHref?: string;
 }
@@ -49,10 +49,10 @@ const docsPrefix = isZh ? 'zh/docs/' : 'docs/';
           <a href={withBase(`${docsPrefix}getting-started/`)} class={activeNav === 'docs' ? 'active' : ''}>
             {isZh ? '文档' : 'Docs'}
           </a>
-          <a href={withBase(`${docsPrefix}cli/`)}>
+          <a href={withBase(`${docsPrefix}cli/`)} class={activeNav === 'cli' ? 'active' : ''}>
             {isZh ? 'CLI 参考' : 'CLI'}
           </a>
-          <a href={withBase(`${docsPrefix}architecture/`)}>
+          <a href={withBase(`${docsPrefix}architecture/`)} class={activeNav === 'architecture' ? 'active' : ''}>
             {isZh ? '架构设计' : 'Architecture'}
           </a>
           <a
@@ -126,18 +126,62 @@ const docsPrefix = isZh ? 'zh/docs/' : 'docs/';
         const btn = document.createElement('button');
         btn.className = 'code-copy-btn';
         btn.type = 'button';
-        btn.textContent = document.documentElement.lang === 'zh-CN' ? '复制' : 'Copy';
+        const copyLabel = document.documentElement.lang === 'zh-CN' ? '复制' : 'Copy';
+        const copiedLabel = document.documentElement.lang === 'zh-CN' ? '已复制 ✓' : 'Copied ✓';
+        btn.textContent = copyLabel;
         btn.addEventListener('click', async () => {
           const code = pre.querySelector('code')?.textContent || pre.textContent || '';
           try {
             await navigator.clipboard.writeText(code.trimEnd());
-            const orig = btn.textContent;
-            btn.textContent = document.documentElement.lang === 'zh-CN' ? '已复制' : 'Copied!';
-            setTimeout(() => { btn.textContent = orig; }, 1500);
+            btn.textContent = copiedLabel;
+            btn.classList.add('copied');
+            setTimeout(() => {
+              btn.textContent = copyLabel;
+              btn.classList.remove('copied');
+            }, 1500);
           } catch {}
         });
         pre.appendChild(btn);
       });
+
+      // Wrap prose tables for clean horizontal scrolling on small viewports
+      document.querySelectorAll('.prose table').forEach((table) => {
+        if (table.parentElement?.classList.contains('table-wrap')) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'table-wrap';
+        table.parentNode?.insertBefore(wrap, table);
+        wrap.appendChild(table);
+      });
+
+      // Scroll-spy highlight for right-hand table of contents
+      const tocLinks = Array.from(document.querySelectorAll('.toc-list a[data-toc-slug]'));
+      if (tocLinks.length > 0 && 'IntersectionObserver' in window) {
+        const bySlug = new Map(tocLinks.map((a) => [a.getAttribute('data-toc-slug'), a]));
+        const headingEls = tocLinks
+          .map((a) => document.getElementById(a.getAttribute('data-toc-slug') || ''))
+          .filter(Boolean);
+        let currentActive = tocLinks[0];
+        const setActive = (link) => {
+          if (!link || link === currentActive) return;
+          currentActive?.classList.remove('active');
+          link.classList.add('active');
+          currentActive = link;
+        };
+        currentActive.classList.add('active');
+        const observer = new IntersectionObserver(
+          (entries) => {
+            const visible = entries
+              .filter((e) => e.isIntersecting)
+              .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+            if (visible.length > 0) {
+              const link = bySlug.get(visible[0].target.id);
+              if (link) setActive(link);
+            }
+          },
+          { rootMargin: '-84px 0px -70% 0px', threshold: 0 }
+        );
+        headingEls.forEach((el) => observer.observe(el));
+      }
     </script>
   </body>
 </html>

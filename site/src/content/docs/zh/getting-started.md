@@ -35,23 +35,44 @@ moond start --name demo -i 2 -e GREETING=moonbit -- \
   /bin/sh -c 'echo "app=$MOOND_APP_NAME id=$MOOND_INSTANCE_ID/$MOOND_INSTANCES greeting=$GREETING"; sleep 60'
 ```
 
-## 查看状态与追踪日志
+## 查看状态、监控与追踪日志
 
 ```bash
-# 查看所有托管应用与实例
+# 查看所有托管应用与实例（支持 JSON 输出）
 moond ls
+moond ls --json
+moond describe demo
 
-# 查看最近 20 行日志
+# 打开实时 ANSI 监控面板
+moond monit
+
+# 查看最近 20 行日志 / 实时追踪 / 仅看单个实例或 stderr
 moond logs demo -n 20
-
-# 实时追踪日志输出（Ctrl+C 退出）
 moond logs demo -f
-
-# 查看 stderr 日志
+moond logs demo:0 -f
 moond logs demo --err
 ```
 
-## 持久化与恢复
+## 动态扩缩容与零停机滚动重载
+
+```bash
+# 动态扩容至 4 个实例
+moond scale demo 4
+
+# 零停机逐实例滚动重启
+moond reload demo --wait 500
+```
+
+## 内置 TCP 反向代理（跨平台多实例负载均衡）
+
+在 macOS 或未开启 `SO_REUSEPORT` 的服务上，可直接通过 `--proxy-port` 开启内置四层 TCP 反代。`moond` 会自动为每个 worker 注入递增的 `PORT` / `MOOND_WORKER_PORT` 并将外部流量轮询分发给健康的在线实例：
+
+```bash
+moond start --name web -i 2 --proxy-port 8080 -- ./my-http-server
+moond describe web
+```
+
+## 持久化与开机自启
 
 将当前正在托管的应用清单保存到 `state.json`，即便停止整个守护进程也可以一键拉起恢复：
 
@@ -59,4 +80,11 @@ moond logs demo --err
 moond save
 moond kill
 moond resurrect
+```
+
+生成 Linux `systemd` 或 macOS `launchd` 开机自启配置模板：
+
+```bash
+moond startup systemd
+moond startup launchd
 ```
