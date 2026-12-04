@@ -1,68 +1,70 @@
 # moond
 
-面向 [MoonBit](https://www.moonbitlang.com/) 生态的轻量级原生进程管理器（Daemon & Cluster Supervisor）。
+**English** | [简体中文](./README.zh-CN.md)
 
-基于最新 MoonBit 标准库 `moonbitlang/core/async` 与 Native 后端构建，编译为**单个无外部运行时依赖的原生二进制**，负责拉起多个服务实例、崩溃退避重启、日志落盘轮转、本机 Token 鉴权控制面以及状态持久化恢复。
+A lightweight native process manager (Daemon & Cluster Supervisor) built for the [MoonBit](https://www.moonbitlang.com/) ecosystem.
 
-## 核心特性
+Built on MoonBit's standard library `moonbitlang/core/async` and Native backend, `moond` compiles to a **single zero-dependency native binary** that supervises multi-instance services with exponential backoff restarts, rolling reloads, dynamic scaling, live RSS/CPU metrics, log rotation, Bearer-token authenticated control APIs, and state persistence.
 
-- **单二进制架构**：同一个二进制同时承担 CLI 客户端与后台守护进程（`moond daemon`），执行 `moond start` 时自动脱离终端拉起后台守护进程。
-- **多实例托管、滚动重启与动态扩缩容**：支持 `-i <n>`、`moond reload <name>` 逐实例零停机滚动重启、`moond scale <name> <n>` 动态扩缩容，并自动注入 `MOOND_APP_NAME`、`MOOND_INSTANCE_ID`、`MOOND_INSTANCES`。
-- **稳定时长与指数退避重启**：支持 `--min-uptime`（稳定运行满阈值后清零连续崩溃计数）、`--restart-delay` 与 `--max-restarts`，停止时按进程组清理防止孤儿子进程残留。
-- **实时指标与运维输出**：`moond ls` 展示每个实例的 RSS 内存与累计 CPU 时间，支持 `moond ls --json` 机器可读输出、`moond describe <name>` 详情查询与 `moond startup`（`systemd` / `launchd` 开机自启模板）。
-- **控制面 Token 鉴权**：Daemon 启动时在 `MOOND_HOME/token` 生成 `0600` 权限随机令牌，所有控制面 API 均强制校验 `Authorization: Bearer <token>`。
-- **声明式配置与状态持久化**：支持 `moond start moond.json` 批量启动，以及 `moond save` / `moond resurrect` 将托管清单持久化到 `state.json` 并一键恢复。
-- **增量日志追踪与运行时轮转**：`moond logs <name> -f` 按字节偏移增量读取，支持 `moond flush [name]` 与后台定期检查 `--max-log-bytes` 自动拷贝截断轮转（`.1`）。
+## Features
 
-## 快速开始
+- **Single-Binary Architecture**: One executable serves as both the CLI client and the detached background daemon (`moond daemon`), auto-spawned on first `moond start` with lock-file protection.
+- **Multi-Instance Supervision, Rolling Reload & Scaling**: Launch multiple workers with `-i <n>`, perform zero-downtime rolling updates with `moond reload <name>`, dynamically scale with `moond scale <name> <n>`, and automatically receive `MOOND_APP_NAME`, `MOOND_INSTANCE_ID`, and `MOOND_INSTANCES`.
+- **Min-Uptime Reset & Exponential Backoff**: Supports `--min-uptime` (resets consecutive crash counter once stable), `--restart-delay`, and `--max-restarts`, with process-group cleanup on stop to avoid orphan child processes.
+- **Live Metrics & Ops Tooling**: `moond ls` reports per-worker RSS memory and uptime; supports `moond ls --json`, `moond describe <name>`, and `moond startup [systemd|launchd]` boot templates.
+- **Token-Authenticated Control Plane**: Generates a `0600` random Bearer token at `MOOND_HOME/token`; all local HTTP control endpoints (except `/health`) require `Authorization: Bearer <token>`.
+- **Declarative Config & State Recovery**: Batch-start apps via `moond start moond.json`, and persist/restore running apps with `moond save` and `moond resurrect`.
+- **Incremental Log Follow & Runtime Rotation**: `moond logs <name> -f` tails logs incrementally by byte offset, with `moond flush [name]` and background copytruncate rotation at `--max-log-bytes`.
 
-### 环境要求
+## Quick Start
 
-- MoonBit 最新工具链（需包含 `moonbitlang/core/async`，本机已验证 `moon 0.1.20261126`）
-- Native 后端 C 编译器（macOS / Linux）
+### Requirements
 
-### 构建
+- Latest MoonBit toolchain with `moonbitlang/core/async` (verified on `moon 0.1.20261126`)
+- Native C compiler (macOS / Linux)
+
+### Build
 
 ```bash
 moon build --target native
-# 产物位置：_build/native/debug/build/main/main.exe
+# Binary: _build/native/debug/build/main/main.exe
 ```
 
-### 基本用法
+### Basic Usage
 
 ```bash
 BIN=./_build/native/debug/build/main/main.exe
 
-# 启动 2 个实例并传入环境变量（会自动拉起后台 daemon）
+# Start 2 instances with custom env vars (auto-starts detached daemon)
 $BIN start --name demo -i 2 -e PORT=8080 -- /bin/sh -c 'echo "worker $MOOND_INSTANCE_ID/$MOOND_INSTANCES"; sleep 60'
 
-# 查看所有托管进程（支持 --json）与单应用详情
+# List managed processes (table or JSON) & inspect details
 $BIN ls
 $BIN ls --json
 $BIN describe demo
 
-# 零停机滚动重启 & 动态扩缩容
+# Rolling reload & dynamic scaling
 $BIN reload demo --wait-ms 500
 $BIN scale demo 4
 
-# 查看或增量实时追踪日志 / 清空日志
+# View, follow, or flush logs
 $BIN logs demo -n 20
 $BIN logs demo -f
 $BIN flush demo
 
-# 重启 / 停止 / 删除应用
+# Restart / stop / delete an app
 $BIN restart demo
 $BIN stop demo
 $BIN delete demo
 
-# 持久化当前清单 & 重启后恢复 & 生成开机自启模板
+# Persist & restore state, or generate startup template
 $BIN save
 $BIN kill
 $BIN resurrect
-$BIN startup systemd   # 或 launchd
+$BIN startup systemd   # or launchd
 ```
 
-### 声明式配置（`moond.json`）
+### Declarative Config (`moond.json`)
 
 ```json
 {
@@ -87,38 +89,42 @@ $BIN startup systemd   # 或 launchd
 $BIN start moond.json
 ```
 
-### 环境变量
+### Environment Variables
 
-| 变量 | 默认值 | 说明 |
+| Variable | Default | Description |
 | --- | --- | --- |
-| `MOOND_HOME` | `~/.moond` | 存放 `token`、`state.json`、`daemon.pid` 与 `logs/` |
-| `MOOND_PORT` | `19876` | 本机 HTTP 控制面监听端口（绑定 `127.0.0.1`） |
+| `MOOND_HOME` | `~/.moond` | Stores `token`, `state.json`, `daemon.pid`, `daemon.lock`, and `logs/` |
+| `MOOND_PORT` | `19876` | Local HTTP control plane port (bound to `127.0.0.1`) |
 
-## 项目结构
+## Project Structure
 
 ```text
 .
-├── moon.mod                # MoonBit 模块配置（preferred_target = "native"）
+├── moon.mod                # MoonBit module config (preferred_target = "native")
 ├── src/
-│   ├── sys/                # 薄 C FFI 层（setsid / getpid / kill_group / RSS & CPU 指标）
-│   ├── protocol/           # CLI 与 Daemon 通信协议、路径与配置模型
-│   ├── daemon/             # 进程监督器、滚动重启、扩缩容、运行时日志轮转与 HTTP 控制面
-│   └── main/               # 单二进制 CLI 入口
-├── examples/http-cluster/  # MoonBit 多实例 HTTP 服务实战示例
-├── test_e2e.sh             # 端到端集成测试脚本
-├── site/                   # Astro 官网与文档站（部署至 GitHub Pages）
-└── .github/workflows/      # CI、Release 与 GitHub Pages 自动工作流
+│   ├── sys/                # Thin C FFI layer (setsid, getpid, kill_group, RSS & CPU metrics)
+│   ├── protocol/           # CLI <-> Daemon protocol, paths, and config models
+│   ├── daemon/             # Supervisor, rolling reload, scaling, log rotation, HTTP control API
+│   └── main/               # Single-binary CLI entrypoint
+├── examples/http-cluster/  # Multi-instance MoonBit HTTP server example
+├── test_e2e.sh             # End-to-end integration test suite
+├── site/                   # Astro website & docs (English default + /zh/, GitHub Pages)
+└── .github/workflows/      # CI, Release, and GitHub Pages workflows
 ```
 
-## 运行测试
+## Running Tests
 
 ```bash
+# MoonBit unit tests
+moon test --target native
+
+# End-to-end integration tests
 bash test_e2e.sh
 ```
 
-## 官网与文档站
+## Website & Documentation
 
-完整文档（快速开始、CLI 参考、架构设计与项目定位）位于 [`site/`](./site/) 目录，基于 Astro 构建并配置了 GitHub Pages 自动部署：
+Full documentation (Getting Started, CLI & Config Reference, Architecture, and Positioning) lives in [`site/`](./site/), built with Astro (English default with Chinese under `/zh/`):
 
 ```bash
 cd site

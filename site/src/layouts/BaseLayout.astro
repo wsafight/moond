@@ -6,17 +6,27 @@ interface Props {
   title: string;
   description?: string;
   activeNav?: 'home' | 'docs';
+  lang?: 'en' | 'zh';
+  switchHref?: string;
 }
 
 const {
   title,
-  description = 'moond — 面向 MoonBit 生态的轻量级原生进程管理器（Daemon & Cluster Supervisor）',
+  lang = 'en',
+  description = lang === 'zh'
+    ? 'moond — 面向 MoonBit 生态的轻量级原生进程管理器（Daemon & Cluster Supervisor）'
+    : 'moond — Lightweight native process manager (Daemon & Cluster Supervisor) for MoonBit',
   activeNav = 'home',
+  switchHref = lang === 'zh' ? '' : 'zh/',
 } = Astro.props;
+
+const isZh = lang === 'zh';
+const homePath = isZh ? 'zh/' : '';
+const docsPrefix = isZh ? 'zh/docs/' : 'docs/';
 ---
 
 <!doctype html>
-<html lang="zh-CN">
+<html lang={isZh ? 'zh-CN' : 'en'}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -27,16 +37,27 @@ const {
   <body>
     <header class="site-header">
       <div class="container header-inner">
-        <a class="brand" href={withBase('')}>
+        <a class="brand" href={withBase(homePath)}>
           <img src={withBase('favicon.svg')} alt="moond" width="26" height="26" />
           <span>moond</span>
           <span class="brand-badge">v0.1.0</span>
         </a>
         <nav class="nav">
-          <a href={withBase('')} class={activeNav === 'home' ? 'active' : ''}>首页</a>
-          <a href={withBase('docs/getting-started/')} class={activeNav === 'docs' ? 'active' : ''}>文档</a>
-          <a href={withBase('docs/cli/')}>CLI 参考</a>
-          <a href={withBase('docs/architecture/')}>架构设计</a>
+          <a href={withBase(homePath)} class={activeNav === 'home' ? 'active' : ''}>
+            {isZh ? '首页' : 'Home'}
+          </a>
+          <a href={withBase(`${docsPrefix}getting-started/`)} class={activeNav === 'docs' ? 'active' : ''}>
+            {isZh ? '文档' : 'Docs'}
+          </a>
+          <a href={withBase(`${docsPrefix}cli/`)}>
+            {isZh ? 'CLI 参考' : 'CLI'}
+          </a>
+          <a href={withBase(`${docsPrefix}architecture/`)}>
+            {isZh ? '架构设计' : 'Architecture'}
+          </a>
+          <a class="lang-switch" href={withBase(switchHref)}>
+            {isZh ? 'English' : '中文'}
+          </a>
         </nav>
       </div>
     </header>
@@ -47,7 +68,11 @@ const {
 
     <footer class="site-footer">
       <div class="container footer-inner">
-        <span>moond · 面向 MoonBit 生态的原生进程管理器</span>
+        <span>
+          {isZh
+            ? 'moond · 面向 MoonBit 生态的原生进程管理器'
+            : 'moond · Native Process Manager for MoonBit'}
+        </span>
         <span>Built with MoonBit core/async &amp; Astro</span>
       </div>
     </footer>

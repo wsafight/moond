@@ -4,28 +4,30 @@ import { withBase } from '../utils/url';
 ---
 
 <BaseLayout
-  title="moond · 面向 MoonBit 生态的原生进程管理器"
-  description="基于 MoonBit core/async 与 Native 后端的单二进制进程守护与多实例集群管理器。"
+  title="moond · Native Process Manager for MoonBit"
+  description="Single-binary daemon & cluster supervisor built on MoonBit core/async and the Native backend."
   activeNav="home"
+  lang="en"
+  switchHref="zh/"
 >
   <section class="container hero">
     <div>
       <div class="eyebrow">MoonBit Native · core/async · Single Binary</div>
       <h1>
-        面向 MoonBit 的<br />
-        <span class="gradient-text">轻量级原生进程管理器</span>
+        Lightweight Native<br />
+        <span class="gradient-text">Process Manager for MoonBit</span>
       </h1>
       <p>
-        编译为单个无外部运行时依赖的原生二进制。补齐 MoonBit 服务的多实例并发、崩溃退避重启、日志落盘轮转、Token 鉴权控制面与状态持久化恢复。
+        Compiles to a single zero-dependency native executable. Supervise multi-instance MoonBit services with rolling reloads, dynamic scaling, exponential backoff restarts, live RSS metrics, log rotation, and token-authenticated control APIs.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href={withBase('docs/getting-started/')}>快速开始 →</a>
-        <a class="btn btn-secondary" href={withBase('docs/cli/')}>查看 CLI 参考</a>
-        <a class="btn btn-secondary" href={withBase('docs/architecture/')}>架构与原理</a>
+        <a class="btn btn-primary" href={withBase('docs/getting-started/')}>Get Started →</a>
+        <a class="btn btn-secondary" href={withBase('docs/cli/')}>CLI Reference</a>
+        <a class="btn btn-secondary" href={withBase('docs/architecture/')}>Architecture</a>
       </div>
     </div>
 
-    <div class="terminal" aria-label="CLI 演示">
+    <div class="terminal" aria-label="CLI Demo">
       <div class="terminal-bar">
         <span class="dot dot-r"></span>
         <span class="dot dot-y"></span>
@@ -36,13 +38,12 @@ import { withBase } from '../utils/url';
 <span class="t-ok">[moond] started 'api' (2 instance(s))</span>
 
 <span class="t-cmd">$ moond ls</span>
-<span class="t-dim">NAME   ID  PID    STATUS  RESTARTS  UPTIME  CMD</span>
-api    0   41021  <span class="t-ok">online</span>  0         12s     ./my-api
-api    1   41022  <span class="t-ok">online</span>  0         12s     ./my-api
+<span class="t-dim">NAME   ID  PID    STATUS  RESTARTS  UPTIME  MEM    CMD</span>
+api    0   41021  <span class="t-ok">online</span>  0         12s     2.8MB  ./my-api
+api    1   41022  <span class="t-ok">online</span>  0         12s     2.8MB  ./my-api
 
-<span class="t-cmd">$ moond logs api -f</span>
-[api-0] listening on :8080 (worker 0/2)
-[api-1] listening on :8080 (worker 1/2)
+<span class="t-cmd">$ moond reload api --wait-ms 500</span>
+<span class="t-ok">[moond] reloaded 'api' (2 instance(s) rolling)</span>
 
 <span class="t-cmd">$ moond save &amp;&amp; moond resurrect</span>
 <span class="t-ok">[moond] resurrected 1 app(s)</span></code></pre>
@@ -50,51 +51,51 @@ api    1   41022  <span class="t-ok">online</span>  0         12s     ./my-api
   </section>
 
   <section class="container section">
-    <h2 class="section-title">核心能力</h2>
-    <p class="section-desc">专为 MoonBit Native 服务部署打磨，开箱即用、零外部依赖。</p>
+    <h2 class="section-title">Core Capabilities</h2>
+    <p class="section-desc">Purpose-built for deploying MoonBit Native services with zero external runtime dependencies.</p>
     <div class="grid-3">
       <div class="card">
-        <h3>单二进制 CLI + Daemon</h3>
-        <p>首次执行 <code>moond start</code> 自动脱离终端拉起后台守护进程，配合锁文件防止并发重复启动。</p>
+        <h3>Single-Binary CLI + Daemon</h3>
+        <p>First <code>moond start</code> automatically detaches and spawns the background daemon with lock-file protection against concurrent starts.</p>
       </div>
       <div class="card">
-        <h3>控制面 Bearer Token 鉴权</h3>
-        <p>启动时自动生成 <code>0600</code> 权限随机令牌，本机 HTTP 控制接口全量校验，守住安全底线。</p>
+        <h3>Bearer Token Control Plane</h3>
+        <p>Generates a <code>0600</code> random token at startup and authenticates every local HTTP control endpoint by default.</p>
       </div>
       <div class="card">
-        <h3>稳定时长 + 指数退避重启</h3>
-        <p>运行满 <code>min-uptime</code> 自动清零连续崩溃计数，短时异常按指数退避，防止无限刷屏重启。</p>
+        <h3>Rolling Reload &amp; Dynamic Scaling</h3>
+        <p>Zero-downtime worker replacement via <code>moond reload</code> and instant worker count adjustments via <code>moond scale</code>.</p>
       </div>
       <div class="card">
-        <h3>多实例与环境变量注入</h3>
-        <p>支持 <code>-e KEY=VAL</code> 与多 worker 拉起，自动注入 <code>MOOND_APP_NAME</code> 与 <code>MOOND_INSTANCE_ID</code>。</p>
+        <h3>Min-Uptime &amp; Backoff Restarts</h3>
+        <p>Resets crash counters after <code>min-uptime</code>, applies exponential backoff on rapid crashes, and cleans up full process groups on stop.</p>
       </div>
       <div class="card">
-        <h3>声明式配置与状态恢复</h3>
-        <p>支持 <code>moond start moond.json</code> 批量管理，并提供 <code>save</code> / <code>resurrect</code> 一键落盘与恢复。</p>
+        <h3>Live Metrics &amp; Startup Templates</h3>
+        <p>Inspect per-worker RSS memory and CPU via <code>ls --json</code> / <code>describe</code>, and generate <code>systemd</code> or <code>launchd</code> boot configs.</p>
       </div>
       <div class="card">
-        <h3>日志追踪、清空与轮转</h3>
-        <p>内置 <code>logs -f</code> 实时追踪、<code>flush</code> 清空以及按 <code>max-log-bytes</code> 自动轮转归档。</p>
+        <h3>Incremental Logs &amp; Runtime Rotation</h3>
+        <p>Tail logs by byte offset with <code>logs -f</code>, truncate with <code>flush</code>, and rotate automatically in the background at <code>max-log-bytes</code>.</p>
       </div>
     </div>
   </section>
 
   <section class="container section">
-    <h2 class="section-title">文档导航</h2>
-    <p class="section-desc">完整技术设计、定位说明与命令手册均已拆分为结构化文档。</p>
+    <h2 class="section-title">Documentation</h2>
+    <p class="section-desc">Explore structured guides covering setup, CLI commands, architecture, and design trade-offs.</p>
     <div class="grid-3">
       <a class="card" href={withBase('docs/getting-started/')}>
-        <h3>01 · 快速开始</h3>
-        <p>从源码构建 Native 二进制，启动第一个多实例托管应用并体验日志与恢复。</p>
+        <h3>01 · Getting Started</h3>
+        <p>Build the native binary, launch your first multi-instance app, and test logs and state recovery.</p>
       </a>
       <a class="card" href={withBase('docs/cli/')}>
-        <h3>02 · CLI 与配置参考</h3>
-        <p>查阅所有子命令、启动选项、环境变量与 <code>moond.json</code> 完整示例。</p>
+        <h3>02 · CLI &amp; Config Reference</h3>
+        <p>Full reference for all subcommands, start flags, injected env vars, and <code>moond.json</code>.</p>
       </a>
       <a class="card" href={withBase('docs/architecture/')}>
-        <h3>03 · 架构与项目定位</h3>
-        <p>了解 <code>moonbitlang/core/async</code> 能力边界、薄 C FFI 设计与跨平台差异。</p>
+        <h3>03 · Architecture &amp; Positioning</h3>
+        <p>Learn how <code>moonbitlang/core/async</code>, the thin C FFI layer, and cross-platform networking work.</p>
       </a>
     </div>
   </section>

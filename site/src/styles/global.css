@@ -507,3 +507,17 @@ a:hover {
     position: static;
   }
 }
+
+.lang-switch {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.25rem 0.7rem !important;
+  font-size: 0.82rem;
+  color: var(--text) !important;
+  background: rgba(129, 140, 248, 0.08);
+}
+
+.lang-switch:hover {
+  border-color: var(--border-strong);
+  background: var(--accent-soft);
+}

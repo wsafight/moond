@@ -3,9 +3,9 @@ import { getCollection, render } from 'astro:content';
 import DocsLayout from '../../layouts/DocsLayout.astro';
 
 export async function getStaticPaths() {
-  const allDocs = await getCollection('docs');
+  const allDocs = (await getCollection('docs')).filter((d) => d.id.startsWith('en/'));
   return allDocs.map((entry) => ({
-    params: { slug: entry.id },
+    params: { slug: entry.id.replace(/^en\//, '') },
     props: { entry, allDocs },
   }));
 }
@@ -14,6 +14,6 @@ const { entry, allDocs } = Astro.props;
 const { Content } = await render(entry);
 ---
 
-<DocsLayout entry={entry} allDocs={allDocs}>
+<DocsLayout entry={entry} allDocs={allDocs} lang="en">
   <Content />
 </DocsLayout>
