@@ -1,0 +1,13 @@
+---
+import { getCollection, render } from 'astro:content';
+import DocsLayout from '../../layouts/DocsLayout.astro';
+
+const allDocs = await getCollection('docs');
+const sorted = [...allDocs].sort((a, b) => a.data.order - b.data.order);
+const first = sorted[0];
+const { Content } = await render(first);
+---
+
+<DocsLayout entry={first} allDocs={allDocs}>
+  <Content />
+</DocsLayout>

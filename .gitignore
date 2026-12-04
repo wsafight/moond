@@ -1,0 +1,6 @@
+_build/
+.mooncakes/
+*.log
+site/node_modules/
+site/dist/
+site/.astro/

@@ -1,0 +1,14 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/signal",
+  "moonbitlang/core/async/socket",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "moond/moond/protocol",
+  "moond/moond/sys",
+}
+
+supported_targets = "-all+native"

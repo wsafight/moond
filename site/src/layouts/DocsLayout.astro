@@ -1,0 +1,81 @@
+---
+import BaseLayout from './BaseLayout.astro';
+import { withBase } from '../utils/url';
+import type { CollectionEntry } from 'astro:content';
+
+interface Props {
+  entry: CollectionEntry<'docs'>;
+  allDocs: CollectionEntry<'docs'>[];
+}
+
+const { entry, allDocs } = Astro.props;
+const sorted = [...allDocs].sort((a, b) => a.data.order - b.data.order);
+
+const groups = new Map<string, CollectionEntry<'docs'>[]>();
+for (const doc of sorted) {
+  const sec = doc.data.section || '文档';
+  const list = groups.get(sec) || [];
+  list.push(doc);
+  groups.set(sec, list);
+}
+
+const currentIdx = sorted.findIndex((d) => d.id === entry.id);
+const prevDoc = currentIdx > 0 ? sorted[currentIdx - 1] : null;
+const nextDoc = currentIdx >= 0 && currentIdx < sorted.length - 1 ? sorted[currentIdx + 1] : null;
+---
+
+<BaseLayout
+  title={`${entry.data.title} · moond 文档`}
+  description={entry.data.description}
+  activeNav="docs"
+>
+  <div class="container docs-shell">
+    <aside class="docs-sidebar" aria-label="文档导航">
+      {[...groups.entries()].map(([section, docs]) => (
+        <div class="sidebar-group">
+          <div class="sidebar-label">{section}</div>
+          <ul class="sidebar-list">
+            {docs.map((doc) => (
+              <li>
+                <a
+                  href={withBase(`docs/${doc.id}/`)}
+                  class={doc.id === entry.id ? 'active' : ''}
+                >
+                  {doc.data.title}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </aside>
+
+    <article class="doc-article">
+      <header class="doc-header">
+        <h1>{entry.data.title}</h1>
+        <p>{entry.data.description}</p>
+      </header>
+      <div class="prose">
+        <slot />
+      </div>
+      <nav class="doc-pager" aria-label="上下篇导航">
+        <div>
+          {prevDoc && (
+            <a class="pager-link" href={withBase(`docs/${prevDoc.id}/`)}>
+              <span class="pager-dir">← 上一篇</span>
+              <span class="pager-title">{prevDoc.data.title}</span>
+            </a>
+          )}
+        </div>
+        <div>
+          {nextDoc && (
+            <a class="pager-link" href={withBase(`docs/${nextDoc.id}/`)}>
+              <span class="pager-dir">下一篇 →</span>
+              <span class="pager-title">{nextDoc.data.title}</span>
+            </a>
+          )}
+        </div>
+      </nav>
+    </article>
+  </div>
+</BaseLayout>

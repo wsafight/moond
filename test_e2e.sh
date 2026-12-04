@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BIN="${BIN:-$ROOT_DIR/_build/native/debug/build/main/main.exe}"
+export MOOND_HOME="${MOOND_HOME:-$ROOT_DIR/_build/test-moond-home}"
+export MOOND_PORT="${MOOND_PORT:-29876}"
+TMP_CFG="$ROOT_DIR/_build/test-moond-config.json"
+
+cleanup() {
+  "$BIN" kill >/dev/null 2>&1 || true
+  rm -rf "$MOOND_HOME" "$TMP_CFG"
+}
+trap cleanup EXIT
+
+rm -rf "$MOOND_HOME" "$TMP_CFG"
+
+echo "=== 1. version ==="
+"$BIN" version
+
+echo "=== 2. start with -e env + MOOND_INSTANCE_ID injection (2 instances) ==="
+"$BIN" start --name envdemo -i 2 -e GREETING=moonbit --restart-delay 150 -- /bin/sh -c 'echo "app=$MOOND_APP_NAME id=$MOOND_INSTANCE_ID total=$MOOND_INSTANCES greeting=$GREETING pid=$$"; sleep 30'
+sleep 0.3
+
+echo "=== 3. auth check (401 without token, 200 with token) ==="
+HTTP_NO_AUTH=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${MOOND_PORT}/apps")
+if [ "$HTTP_NO_AUTH" != "401" ]; then
+  echo "FAIL: expected 401 without token, got $HTTP_NO_AUTH"
+  exit 1
+fi
+TOKEN=$(cat "$MOOND_HOME/token" | tr -d '\n\r')
+HTTP_WITH_AUTH=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${MOOND_PORT}/apps")
+if [ "$HTTP_WITH_AUTH" != "200" ]; then
+  echo "FAIL: expected 200 with token, got $HTTP_WITH_AUTH"
+  exit 1
+fi
+echo "Auth check passed (401 without token, 200 with token)"
+
+echo "=== 4. verify env & instance id in logs ==="
+LOGS=$("$BIN" logs envdemo -n 10)
+echo "$LOGS"
+echo "$LOGS" | grep -q "app=envdemo id=0 total=2 greeting=moonbit"
+echo "$LOGS" | grep -q "app=envdemo id=1 total=2 greeting=moonbit"
+
+echo "=== 5. crash backoff & max-restarts -> errored ==="
+"$BIN" start --name crasher --max-restarts 2 --restart-delay 100 --min-uptime 5000 -- /bin/sh -c 'echo "crashing"; exit 1'
+sleep 0.8
+OUT_CRASH=$("$BIN" ls)
+echo "$OUT_CRASH"
+echo "$OUT_CRASH" | grep -E "crasher.*errored"
+
+echo "=== 6. min-uptime resets consecutive crash counter ==="
+"$BIN" start --name stablecrash --max-restarts 1 --restart-delay 100 --min-uptime 250 -- /bin/sh -c 'echo "tick $$"; sleep 0.35; exit 1'
+sleep 1.2
+OUT_STABLE=$("$BIN" ls)
+echo "$OUT_STABLE"
+if echo "$OUT_STABLE" | grep -E "stablecrash.*errored"; then
+  echo "FAIL: stablecrash should NOT be errored because uptime >= min_uptime"
+  exit 1
+fi
+"$BIN" delete crasher
+"$BIN" delete stablecrash
+
+echo "=== 7. log rotation when >= max_log_bytes ==="
+"$BIN" start --name rotapp --max-log-bytes 32 -- /bin/sh -c 'echo "0123456789012345678901234567890123456789"; sleep 30'
+sleep 0.3
+"$BIN" restart rotapp
+sleep 0.3
+if [ ! -f "$MOOND_HOME/logs/rotapp-0.out.log.1" ]; then
+  echo "FAIL: expected rotated log file rotapp-0.out.log.1"
+  exit 1
+fi
+echo "Log rotation verified: rotapp-0.out.log.1 exists"
+"$BIN" delete rotapp
+
+echo "=== 8. logs -f (follow) and flush ==="
+"$BIN" start --name ticker -- /bin/sh -c 'echo "line-1"; sleep 0.3; echo "line-2"; sleep 30'
+sleep 0.15
+FOLLOW_OUT=$(mktemp)
+"$BIN" logs ticker -f > "$FOLLOW_OUT" 2>&1 &
+FOLLOW_PID=$!
+sleep 0.7
+kill -TERM "$FOLLOW_PID" 2>/dev/null || true
+wait "$FOLLOW_PID" 2>/dev/null || true
+cat "$FOLLOW_OUT"
+grep -q "line-2" "$FOLLOW_OUT"
+rm -f "$FOLLOW_OUT"
+
+"$BIN" flush ticker
+if [ -s "$MOOND_HOME/logs/ticker-0.out.log" ]; then
+  echo "FAIL: expected ticker-0.out.log to be empty after flush"
+  exit 1
+fi
+echo "logs -f and flush verified"
+"$BIN" delete ticker
+
+echo "=== 9. declarative moond.json config start ==="
+cat > "$TMP_CFG" <<'EOF'
+{
+  "apps": [
+    {
+      "name": "cfg-a",
+      "cmd": "/bin/sh",
+      "args": ["-c", "echo cfg-a:$ROLE; sleep 30"],
+      "env": { "ROLE": "api" },
+      "instances": 1
+    },
+    {
+      "name": "cfg-b",
+      "cmd": "/bin/sh",
+      "args": ["-c", "echo cfg-b:$ROLE; sleep 30"],
+      "env": { "ROLE": "worker" },
+      "instances": 2
+    }
+  ]
+}
+EOF
+"$BIN" start "$TMP_CFG"
+sleep 0.3
+"$BIN" ls
+"$BIN" logs cfg-a | grep -q "cfg-a:api"
+"$BIN" logs cfg-b | grep -q "cfg-b:worker"
+
+echo "=== 10. save -> kill -> resurrect ==="
+"$BIN" save
+"$BIN" kill
+sleep 0.3
+"$BIN" ls | grep -q "not running"
+"$BIN" resurrect
+sleep 0.4
+OUT_RES=$("$BIN" ls)
+echo "$OUT_RES"
+echo "$OUT_RES" | grep -q "envdemo"
+echo "$OUT_RES" | grep -q "cfg-a"
+echo "$OUT_RES" | grep -q "cfg-b"
+
+echo "=== 11. final kill ==="
+"$BIN" kill
+sleep 0.3
+"$BIN" ls
+
+echo "=== ALL P0 E2E TESTS PASSED ==="
