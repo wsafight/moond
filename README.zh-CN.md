@@ -111,10 +111,11 @@ $BIN delete moond.json
 .
 ├── moon.mod                # MoonBit 模块配置（preferred_target = "native"）
 ├── src/
-│   ├── sys/                # 薄 C FFI 层（setsid / getpid / kill_group / RSS & CPU 指标）
-│   ├── protocol/           # CLI 与 Daemon 通信协议、路径与配置模型
-│   ├── daemon/             # 进程监督器、滚动重启、扩缩容、运行时日志轮转与 HTTP 控制面
-│   └── main/               # 单二进制 CLI 入口
+│   ├── sys/                # 薄 C FFI 层（setsid / getpid / kill_group / RSS & CPU / 本地时间）
+│   ├── protocol/           # 共享协议模型、路径、Cron/内存/配置解析器
+│   ├── daemon/             # 监督器、生命周期、健康探针、日志轮转、文件监听与 HTTP 控制面
+│   ├── cli/                # CLI 命令、客户端通信、格式化与 monit 面板
+│   └── main/               # 极简可执行文件入口
 ├── examples/http-cluster/  # MoonBit 多实例 HTTP 服务实战示例
 ├── test_e2e.sh             # 端到端集成测试脚本
 ├── site/                   # Astro 官网与文档站（部署至 GitHub Pages）

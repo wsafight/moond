@@ -1,0 +1,177 @@
+///|
+priv struct ManagedInstance {
+  id : Int32
+  mut pid : Int32
+  mut status : String
+  mut restarts : Int32
+  mut started_at : Int64
+  mut exit_code : Int32
+  mut desired_running : Bool
+  mut last_cpu_ms : Int64
+  mut last_cpu_sample_ms : Int64
+  mut cpu_tenths : Int32
+  mut health_status : String
+  mut out_log : String
+  mut err_log : String
+  mut task : @async.Task[Unit]?
+}
+
+///|
+priv struct ManagedApp {
+  name : String
+  mut cmd : String
+  mut args : Array[String]
+  mut cwd : String
+  mut env : Map[String, String]
+  mut max_restarts : Int32
+  mut restart_delay_ms : Int32
+  mut min_uptime_ms : Int64
+  mut max_log_bytes : Int64
+  mut watch : Array[String]
+  mut ignore_watch : Array[String]
+  mut watch_delay_ms : Int32
+  mut watch_fingerprint : String
+  mut kill_timeout_ms : Int32
+  mut max_memory_bytes : Int64
+  mut cron_restart : String
+  mut last_cron_key : Int64
+  mut health_url : String
+  mut health_tcp : String
+  mut health_interval_ms : Int32
+  mut health_retries : Int32
+  mut health_failures : Int32
+  mut last_health_check_ms : Int64
+  mut log_retain : Int32
+  mut merge_logs : Bool
+  mut log_time : Bool
+  instances : Array[ManagedInstance]
+}
+
+///|
+priv struct DaemonState {
+  home : String
+  token : String
+  apps : Map[String, ManagedApp]
+  mut shutting_down : Bool
+  group : @async.TaskGroup
+}
+
+///|
+fn ManagedInstance::to_info(self : ManagedInstance) -> @protocol.InstanceInfo {
+  let (rss_bytes, cpu_ms) = if self.status == "online" && self.pid > 0 {
+    (@sys.process_rss_bytes(self.pid), @sys.process_cpu_ms(self.pid))
+  } else {
+    (0L, 0L)
+  }
+  {
+    id: self.id,
+    pid: self.pid,
+    status: self.status,
+    restarts: self.restarts,
+    started_at: self.started_at,
+    exit_code: self.exit_code,
+    rss_bytes,
+    cpu_ms,
+    cpu_tenths: if self.status == "online" {
+      self.cpu_tenths
+    } else {
+      0
+    },
+    health_status: self.health_status,
+    out_log: self.out_log,
+    err_log: self.err_log,
+  }
+}
+
+///|
+fn ManagedApp::to_info(self : ManagedApp) -> @protocol.AppInfo {
+  {
+    name: self.name,
+    cmd: self.cmd,
+    args: self.args,
+    cwd: self.cwd,
+    env: self.env,
+    max_restarts: self.max_restarts,
+    restart_delay_ms: self.restart_delay_ms,
+    min_uptime_ms: self.min_uptime_ms,
+    max_log_bytes: self.max_log_bytes,
+    watch: self.watch,
+    ignore_watch: self.ignore_watch,
+    watch_delay_ms: self.watch_delay_ms,
+    kill_timeout_ms: self.kill_timeout_ms,
+    max_memory_bytes: self.max_memory_bytes,
+    cron_restart: self.cron_restart,
+    health_url: self.health_url,
+    health_tcp: self.health_tcp,
+    health_interval_ms: self.health_interval_ms,
+    health_retries: self.health_retries,
+    log_retain: self.log_retain,
+    merge_logs: self.merge_logs,
+    log_time: self.log_time,
+    instances: self.instances.map(fn(inst) { inst.to_info() }),
+  }
+}
+
+///|
+fn ManagedApp::to_start_request(self : ManagedApp) -> @protocol.StartRequest {
+  {
+    name: self.name,
+    cmd: self.cmd,
+    args: self.args,
+    cwd: self.cwd,
+    env: self.env,
+    instances: self.instances.length(),
+    max_restarts: self.max_restarts,
+    restart_delay_ms: self.restart_delay_ms,
+    min_uptime_ms: self.min_uptime_ms,
+    max_log_bytes: self.max_log_bytes,
+    watch: self.watch,
+    ignore_watch: self.ignore_watch,
+    watch_delay_ms: self.watch_delay_ms,
+    kill_timeout_ms: self.kill_timeout_ms,
+    max_memory_bytes: self.max_memory_bytes,
+    cron_restart: self.cron_restart,
+    health_url: self.health_url,
+    health_tcp: self.health_tcp,
+    health_interval_ms: self.health_interval_ms,
+    health_retries: self.health_retries,
+    log_retain: self.log_retain,
+    merge_logs: self.merge_logs,
+    log_time: self.log_time,
+  }
+}
+
+///|
+fn resolve_instance_logs(
+  home : String,
+  name : String,
+  idx : Int32,
+  merge_logs : Bool,
+) -> (String, String) {
+  if merge_logs {
+    (
+      @protocol.merged_out_log_path(home, name),
+      @protocol.merged_err_log_path(home, name),
+    )
+  } else {
+    (
+      @protocol.out_log_path(home, name, idx),
+      @protocol.err_log_path(home, name, idx),
+    )
+  }
+}
+
+///|
+fn build_instance_env(
+  app : ManagedApp,
+  inst : ManagedInstance,
+) -> Map[String, String] {
+  let merged : Map[String, String] = Map([])
+  for k, v in app.env {
+    merged[k] = v
+  }
+  merged["MOOND_APP_NAME"] = app.name
+  merged["MOOND_INSTANCE_ID"] = "\{inst.id}"
+  merged["MOOND_INSTANCES"] = "\{app.instances.length()}"
+  merged
+}

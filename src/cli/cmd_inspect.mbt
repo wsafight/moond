@@ -1,0 +1,289 @@
+///|
+async fn cmd_ls(args : ArrayView[String]) -> Int32 {
+  let mut as_json = false
+  for arg in args {
+    if arg == "--json" || arg == "-j" {
+      as_json = true
+    }
+  }
+  let port = @protocol.moond_port()
+  if !is_daemon_online(port) {
+    if as_json {
+      println("{\"ok\":false,\"daemon_running\":false,\"apps\":[]}")
+    } else {
+      println("moond daemon is not running.")
+    }
+    return 0
+  }
+  let url = "\{@protocol.daemon_base_url(port)}/apps"
+  let headers = read_auth_headers()
+  let (hdr, body) = @http.get(url, headers~)
+  if hdr.code == 401 {
+    println("[moond] error: unauthorized (token mismatch)")
+    return 1
+  }
+  let raw_json = body.json()
+  if as_json {
+    println(raw_json.stringify())
+    return 0
+  }
+  let resp : @protocol.AppsResponse = @json.from_json(raw_json)
+  if resp.apps.length() == 0 {
+    println("No apps running (daemon pid=\{resp.daemon_pid}).")
+    return 0
+  }
+  println(
+    "\{pad_right("NAME", 16)} \{pad_right("ID", 3)} \{pad_right("PID", 7)} \{pad_right("STATUS", 11)} \{pad_right("RESTARTS", 8)} \{pad_right("UPTIME", 8)} \{pad_right("CPU", 7)} \{pad_right("MEM", 9)} CMD",
+  )
+  for app in resp.apps {
+    let full_cmd = if app.args.length() == 0 {
+      app.cmd
+    } else {
+      let buf = StringBuilder()
+      buf.write_string(app.cmd)
+      for a in app.args {
+        buf.write_char(' ')
+        buf.write_string(a)
+      }
+      buf.to_string()
+    }
+    for inst in app.instances {
+      let pid_str = if inst.pid > 0 { "\{inst.pid}" } else { "-" }
+      let uptime = format_uptime(resp.now_ms, inst.started_at, inst.status)
+      let cpu = format_cpu_pct(inst.cpu_tenths, inst.status)
+      let mem = format_memory(inst.rss_bytes)
+      println(
+        "\{pad_right(app.name, 16)} \{pad_right("\{inst.id}", 3)} \{pad_right(pid_str, 7)} \{pad_right(inst.status, 11)} \{pad_right("\{inst.restarts}", 8)} \{pad_right(uptime, 8)} \{pad_right(cpu, 7)} \{pad_right(mem, 9)} \{full_cmd}",
+      )
+    }
+  }
+  0
+}
+
+///|
+async fn cmd_monit(args : ArrayView[String]) -> Int32 {
+  let mut once = false
+  for arg in args {
+    if arg == "--once" {
+      once = true
+    }
+  }
+  let port = @protocol.moond_port()
+  if !is_daemon_online(port) {
+    println("moond daemon is not running.")
+    return 1
+  }
+  @signal.set_global_cancellation_signals([@signal.SIGINT, @signal.SIGTERM])
+  ignore(
+    @async.handle_cancellation(async fn() {
+      while true {
+        let url = "\{@protocol.daemon_base_url(port)}/apps"
+        let headers = read_auth_headers()
+        let (hdr, body) = @http.get(url, headers~)
+        if hdr.code != 200 {
+          println("[moond] error: daemon returned status \{hdr.code}")
+          return
+        }
+        let resp : @protocol.AppsResponse = @json.from_json(body.json())
+        let mut total_inst = 0
+        let mut online_inst = 0
+        let mut total_rss = 0L
+        let mut total_cpu_tenths = 0
+        for app in resp.apps {
+          for inst in app.instances {
+            total_inst = total_inst + 1
+            if inst.status == "online" {
+              online_inst = online_inst + 1
+              total_rss = total_rss + inst.rss_bytes
+              total_cpu_tenths = total_cpu_tenths + inst.cpu_tenths
+            }
+          }
+        }
+        if !once {
+          println("\u{001b}[2J\u{001b}[H")
+        }
+        println(
+          "moond monit (v\{VERSION}) | daemon pid=\{resp.daemon_pid} | \{@sys.local_timestamp()} | Ctrl+C to exit",
+        )
+        println(
+          "Summary: apps=\{resp.apps.length()}  instances=\{online_inst}/\{total_inst} online  total_cpu=\{format_cpu_pct(total_cpu_tenths, "online")}  total_mem=\{format_memory(total_rss)}",
+        )
+        println(
+          "------------------------------------------------------------------------------------------",
+        )
+        println(
+          "\{pad_right("NAME", 16)} \{pad_right("ID", 3)} \{pad_right("PID", 7)} \{pad_right("STATUS", 11)} \{pad_right("HEALTH", 10)} \{pad_right("CPU", 7)} \{pad_right("MEM", 9)} \{pad_right("RESTARTS", 8)} UPTIME",
+        )
+        for app in resp.apps {
+          for inst in app.instances {
+            let pid_str = if inst.pid > 0 { "\{inst.pid}" } else { "-" }
+            let uptime = format_uptime(
+              resp.now_ms,
+              inst.started_at,
+              inst.status,
+            )
+            let cpu = format_cpu_pct(inst.cpu_tenths, inst.status)
+            let mem = format_memory(inst.rss_bytes)
+            println(
+              "\{pad_right(app.name, 16)} \{pad_right("\{inst.id}", 3)} \{pad_right(pid_str, 7)} \{pad_right(inst.status, 11)} \{pad_right(inst.health_status, 10)} \{pad_right(cpu, 7)} \{pad_right(mem, 9)} \{pad_right("\{inst.restarts}", 8)} \{uptime}",
+            )
+          }
+        }
+        if once {
+          return
+        }
+        @async.sleep(1000)
+      }
+    }),
+  )
+  0
+}
+
+///|
+async fn cmd_describe(args : ArrayView[String]) -> Int32 {
+  if args.length() < 1 {
+    println("error: missing app name. Usage: moond describe <name>")
+    return 1
+  }
+  let name = args[0]
+  let port = @protocol.moond_port()
+  if !is_daemon_online(port) {
+    println("[moond] error: daemon is not running")
+    return 1
+  }
+  let url = "\{@protocol.daemon_base_url(port)}/apps"
+  let headers = read_auth_headers()
+  let (hdr, body) = @http.get(url, headers~)
+  if hdr.code == 401 {
+    println("[moond] error: unauthorized (token mismatch)")
+    return 1
+  }
+  let resp : @protocol.AppsResponse = @json.from_json(body.json())
+  for app in resp.apps {
+    if app.name == name {
+      println("App: \{app.name}")
+      println("  cmd:            \{app.cmd}")
+      println(
+        "  args:           \{@json.ToJson::to_json(app.args).stringify()}",
+      )
+      println("  cwd:            \{app.cwd}")
+      println("  env:            \{@json.ToJson::to_json(app.env).stringify()}")
+      println("  max_restarts:   \{app.max_restarts}")
+      println("  restart_delay:  \{app.restart_delay_ms}ms")
+      println("  min_uptime:     \{app.min_uptime_ms}ms")
+      println("  kill_timeout:   \{app.kill_timeout_ms}ms")
+      println(
+        "  max_log_bytes:  \{app.max_log_bytes} (retain=\{app.log_retain}, merge=\{app.merge_logs}, time=\{app.log_time})",
+      )
+      if app.max_memory_bytes > 0L {
+        println("  max_memory:     \{format_memory(app.max_memory_bytes)}")
+      }
+      if app.cron_restart.length() > 0 {
+        println("  cron_restart:   \{app.cron_restart}")
+      }
+      if app.health_url.length() > 0 || app.health_tcp.length() > 0 {
+        let probe = if app.health_url.length() > 0 {
+          app.health_url
+        } else {
+          "tcp://\{app.health_tcp}"
+        }
+        println(
+          "  health_probe:   \{probe} (interval=\{app.health_interval_ms}ms, retries=\{app.health_retries})",
+        )
+      }
+      if app.watch.length() > 0 {
+        println(
+          "  watch:          \{@json.ToJson::to_json(app.watch).stringify()} (delay=\{app.watch_delay_ms}ms)",
+        )
+        if app.ignore_watch.length() > 0 {
+          println(
+            "  ignore_watch:   \{@json.ToJson::to_json(app.ignore_watch).stringify()}",
+          )
+        }
+      }
+      println("  instances:      \{app.instances.length()}")
+      for inst in app.instances {
+        let uptime = format_uptime(resp.now_ms, inst.started_at, inst.status)
+        println(
+          "  - [\{inst.id}] status=\{inst.status} health=\{inst.health_status} pid=\{inst.pid} cpu=\{format_cpu_pct(inst.cpu_tenths, inst.status)} (\{format_cpu(inst.cpu_ms)}) mem=\{format_memory(inst.rss_bytes)} uptime=\{uptime} restarts=\{inst.restarts} exit_code=\{inst.exit_code}",
+        )
+        println("        out_log: \{inst.out_log}")
+        println("        err_log: \{inst.err_log}")
+      }
+      return 0
+    }
+  }
+  println("[moond] error: app '\{name}' not found")
+  1
+}
+
+///|
+fn cmd_startup(exe_path : String, args : ArrayView[String]) -> Int32 {
+  let target = if args.length() > 0 {
+    args[0]
+  } else {
+    match @sys.platform_name() {
+      "macos" => "launchd"
+      _ => "systemd"
+    }
+  }
+  let home = @protocol.moond_home()
+  let port = @protocol.moond_port()
+  if target == "systemd" {
+    println("# Save to ~/.config/systemd/user/moond.service")
+    println(
+      "# Then run: systemctl --user daemon-reload && systemctl --user enable --now moond",
+    )
+    println("")
+    println("[Unit]")
+    println("Description=moond MoonBit Process Manager")
+    println("After=network.target")
+    println("")
+    println("[Service]")
+    println("Type=forking")
+    println("Environment=MOOND_HOME=\{home}")
+    println("Environment=MOOND_PORT=\{port}")
+    println("ExecStart=\{exe_path} resurrect")
+    println("ExecStop=\{exe_path} kill")
+    println("Restart=on-failure")
+    println("")
+    println("[Install]")
+    println("WantedBy=default.target")
+    0
+  } else if target == "launchd" {
+    println("<!-- Save to ~/Library/LaunchAgents/io.moond.daemon.plist -->")
+    println(
+      "<!-- Then run: launchctl load -w ~/Library/LaunchAgents/io.moond.daemon.plist -->",
+    )
+    println("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    println(
+      "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+    )
+    println("<plist version=\"1.0\">")
+    println("<dict>")
+    println("  <key>Label</key>")
+    println("  <string>io.moond.daemon</string>")
+    println("  <key>ProgramArguments</key>")
+    println("  <array>")
+    println("    <string>\{exe_path}</string>")
+    println("    <string>resurrect</string>")
+    println("  </array>")
+    println("  <key>EnvironmentVariables</key>")
+    println("  <dict>")
+    println("    <key>MOOND_HOME</key>")
+    println("    <string>\{home}</string>")
+    println("    <key>MOOND_PORT</key>")
+    println("    <string>\{port}</string>")
+    println("  </dict>")
+    println("  <key>RunAtLoad</key>")
+    println("  <true/>")
+    println("</dict>")
+    println("</plist>")
+    0
+  } else {
+    println(
+      "error: unsupported startup target '\{target}'. Use 'systemd' or 'launchd'.",
+    )
+    1
+  }
+}

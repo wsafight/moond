@@ -111,10 +111,11 @@ $BIN delete moond.json
 .
 ├── moon.mod                # MoonBit module config (preferred_target = "native")
 ├── src/
-│   ├── sys/                # Thin C FFI layer (setsid, getpid, kill_group, RSS & CPU metrics)
-│   ├── protocol/           # CLI <-> Daemon protocol, paths, and config models
-│   ├── daemon/             # Supervisor, rolling reload, scaling, log rotation, HTTP control API
-│   └── main/               # Single-binary CLI entrypoint
+│   ├── sys/                # Thin C FFI layer (setsid, getpid, kill_group, RSS & CPU, local time)
+│   ├── protocol/           # Shared protocol types, paths, cron/memory/config parsers
+│   ├── daemon/             # Supervisor, lifecycle, monitors, log rotation, watcher, HTTP API
+│   ├── cli/                # CLI commands, config client, formatting, and monit TUI
+│   └── main/               # Minimal single-binary executable entrypoint
 ├── examples/http-cluster/  # Multi-instance MoonBit HTTP server example
 ├── test_e2e.sh             # End-to-end integration test suite
 ├── site/                   # Astro website & docs (English default + /zh/, GitHub Pages)

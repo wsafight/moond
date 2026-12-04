@@ -1,16 +1,5 @@
 import {
-  "moonbitlang/core/async",
-  "moonbitlang/core/async/fs",
-  "moonbitlang/core/async/http",
-  "moonbitlang/core/async/process",
-  "moonbitlang/core/async/signal",
-  "moonbitlang/core/encoding/utf8",
-  "moonbitlang/core/env",
-  "moonbitlang/core/json",
-  "moonbitlang/core/string",
-  "moond/moond/daemon",
-  "moond/moond/protocol",
-  "moond/moond/sys",
+  "moond/moond/cli",
 }
 
 supported_targets = "-all+native"

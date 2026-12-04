@@ -1,0 +1,109 @@
+///|
+async fn DaemonState::flush_logs(
+  self : DaemonState,
+  name : String,
+) -> (Bool, String) {
+  if name.length() > 0 && name != "all" {
+    match self.apps.get(name) {
+      None => return (false, "app '\{name}' not found")
+      Some(app) => {
+        for inst in app.instances {
+          @fs.write_text(inst.out_log, "", create_mode=@fs.CreateOrTruncate) catch {
+            _ => ()
+          }
+          @fs.write_text(inst.err_log, "", create_mode=@fs.CreateOrTruncate) catch {
+            _ => ()
+          }
+        }
+        return (true, "flushed logs for '\{name}'")
+      }
+    }
+  }
+  let mut count = 0
+  for _, app in self.apps {
+    for inst in app.instances {
+      @fs.write_text(inst.out_log, "", create_mode=@fs.CreateOrTruncate) catch {
+        _ => ()
+      }
+      @fs.write_text(inst.err_log, "", create_mode=@fs.CreateOrTruncate) catch {
+        _ => ()
+      }
+    }
+    count = count + 1
+  }
+  (true, "flushed logs for \{count} app(s)")
+}
+
+///|
+async fn DaemonState::save_state(self : DaemonState) -> (Bool, String) {
+  let saved_apps : Array[@protocol.StartRequest] = []
+  for _, app in self.apps {
+    saved_apps.push(app.to_start_request())
+  }
+  let saved : @protocol.SavedState = { apps: saved_apps, }
+  let path = @protocol.state_file(self.home)
+  let text = @json.ToJson::to_json(saved).stringify()
+  let res : Result[Unit, Error] = Ok(
+    @fs.write_text(path, text, create_mode=@fs.CreateOrTruncate),
+  ) catch {
+    e => Err(e)
+  }
+  match res {
+    Ok(_) => (true, "saved \{saved_apps.length()} app(s) to \{path}")
+    Err(e) => (false, "failed to save state: \{e}")
+  }
+}
+
+///|
+async fn DaemonState::resurrect_state(self : DaemonState) -> (Bool, String) {
+  let path = @protocol.state_file(self.home)
+  let exists = @fs.exists(path) catch { _ => false }
+  if !exists {
+    return (false, "no saved state found at \{path}")
+  }
+  let parsed : Result[@protocol.SavedState, Error] = try {
+    let text = @fs.read_text(path)
+    let json = @json.parse(text)
+    Ok(@json.from_json(json))
+  } catch {
+    e => Err(e)
+  }
+  match parsed {
+    Err(e) => (false, "failed to parse saved state: \{e}")
+    Ok(saved) => {
+      let mut started = 0
+      let mut skipped = 0
+      for req in saved.apps {
+        match self.apps.get(req.name) {
+          Some(_) => skipped = skipped + 1
+          None => {
+            let (ok, _) = self.start_app(req)
+            if ok {
+              started = started + 1
+            }
+          }
+        }
+      }
+      (true, "resurrected \{started} app(s) (\{skipped} already running)")
+    }
+  }
+}
+
+///|
+async fn DaemonState::stop_all(self : DaemonState) -> Unit nocancel {
+  self.shutting_down = true
+  for _, app in self.apps {
+    for inst in app.instances {
+      DaemonState::stop_instance(inst)
+    }
+  }
+}
+
+///|
+fn DaemonState::list_apps(self : DaemonState) -> Array[@protocol.AppInfo] {
+  let result : Array[@protocol.AppInfo] = []
+  for _, app in self.apps {
+    result.push(app.to_info())
+  }
+  result
+}
