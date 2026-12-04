@@ -51,14 +51,19 @@ async fn read_tail_lines(
 
 ///|
 async fn print_log_tail(
+  label : String,
   path : String,
   lines_limit : Int32,
+  labels : Array[String],
   paths : Array[String],
   offsets : Array[Int64],
+  pending : Array[String],
 ) -> Unit {
+  labels.push(label)
   paths.push(path)
   let file_sz = @fs.file_size(path) catch { _ => 0L }
   offsets.push(file_sz)
+  pending.push("")
   let lines = read_tail_lines(path, file_sz, lines_limit)
   println("==> \{path} <==")
   for line in lines {
@@ -69,12 +74,12 @@ async fn print_log_tail(
 ///|
 async fn cmd_logs(args : ArrayView[String]) -> Int32 {
   if args.length() < 1 {
-    println(
-      "error: missing app name. Usage: moond logs <name> [-n <lines>] [--err] [-f]",
+    eprintln(
+      "error: missing app name. Usage: moond logs <name|name:id> [-n <lines>] [--err] [-f]",
     )
     return 1
   }
-  let name = args[0]
+  let (name, inst_id) = @protocol.parse_target(args[0])
   let mut lines_limit : Int32 = 50
   let mut use_err = false
   let mut follow = false
@@ -82,7 +87,17 @@ async fn cmd_logs(args : ArrayView[String]) -> Int32 {
   while i < args.length() {
     let arg = args[i]
     if arg == "-n" && i + 1 < args.length() {
-      lines_limit = @string.parse_int(args[i + 1]) catch { _ => 50 }
+      let parsed = @string.parse_int(args[i + 1]) catch {
+        _ => {
+          eprintln("[moond] error: invalid -n value '\{args[i + 1]}'")
+          return 1
+        }
+      }
+      if parsed < 0 {
+        eprintln("[moond] error: -n must be >= 0")
+        return 1
+      }
+      lines_limit = parsed
       i = i + 2
     } else if arg == "--err" {
       use_err = true
@@ -95,32 +110,72 @@ async fn cmd_logs(args : ArrayView[String]) -> Int32 {
     }
   }
   let home = @protocol.moond_home()
+  let labels : Array[String] = []
   let paths : Array[String] = []
   let offsets : Array[Int64] = []
-  let merged_path = if use_err {
-    @protocol.merged_err_log_path(home, name)
-  } else {
-    @protocol.merged_out_log_path(home, name)
-  }
-  if @fs.exists(merged_path) {
-    print_log_tail(merged_path, lines_limit, paths, offsets)
-  }
-  let mut idx : Int32 = 0
-  while idx < 64 {
-    let path = if use_err {
-      @protocol.err_log_path(home, name, idx)
-    } else {
-      @protocol.out_log_path(home, name, idx)
+  let pending : Array[String] = []
+  match inst_id {
+    Some(id) => {
+      let path = if use_err {
+        @protocol.err_log_path(home, name, id)
+      } else {
+        @protocol.out_log_path(home, name, id)
+      }
+      if @fs.exists(path) {
+        print_log_tail(
+          "\{name}-\{id}",
+          path,
+          lines_limit,
+          labels,
+          paths,
+          offsets,
+          pending,
+        )
+      }
     }
-    if @fs.exists(path) {
-      print_log_tail(path, lines_limit, paths, offsets)
-      idx = idx + 1
-    } else {
-      break
+    None => {
+      let merged_path = if use_err {
+        @protocol.merged_err_log_path(home, name)
+      } else {
+        @protocol.merged_out_log_path(home, name)
+      }
+      if @fs.exists(merged_path) {
+        print_log_tail(
+          name,
+          merged_path,
+          lines_limit,
+          labels,
+          paths,
+          offsets,
+          pending,
+        )
+      }
+      let mut idx : Int32 = 0
+      while true {
+        let path = if use_err {
+          @protocol.err_log_path(home, name, idx)
+        } else {
+          @protocol.out_log_path(home, name, idx)
+        }
+        if @fs.exists(path) {
+          print_log_tail(
+            "\{name}-\{idx}",
+            path,
+            lines_limit,
+            labels,
+            paths,
+            offsets,
+            pending,
+          )
+          idx = idx + 1
+        } else {
+          break
+        }
+      }
     }
   }
   if paths.length() == 0 {
-    println("[moond] no log files found for '\{name}'")
+    eprintln("[moond] no log files found for '\{args[0]}'")
     return 1
   }
   if !follow {
@@ -135,7 +190,12 @@ async fn cmd_logs(args : ArrayView[String]) -> Int32 {
           let path = paths[p_idx]
           let size = @fs.file_size(path) catch { _ => continue }
           let prev_offset = offsets[p_idx]
-          let read_from = if size < prev_offset { 0L } else { prev_offset }
+          let read_from = if size < prev_offset {
+            pending[p_idx] = ""
+            0L
+          } else {
+            prev_offset
+          }
           if size <= read_from {
             offsets[p_idx] = size
             continue
@@ -150,12 +210,18 @@ async fn cmd_logs(args : ArrayView[String]) -> Int32 {
           match chunk_opt {
             Some(bytes) if bytes.length() > 0 => {
               offsets[p_idx] = read_from + bytes.length().to_int64()
-              let text = @utf8.decode_lossy(bytes)
-              for line in text.split("\n") {
-                let s = line.to_owned()
-                if s.length() > 0 {
+              let combined = pending[p_idx] + @utf8.decode_lossy(bytes)
+              let parts : Array[String] = []
+              for part in combined.split("\n") {
+                parts.push(part.to_owned())
+              }
+              if parts.length() > 0 {
+                // Keep trailing incomplete line buffered until '\n' arrives
+                pending[p_idx] = parts[parts.length() - 1]
+                for j = 0; j < parts.length() - 1; j = j + 1 {
+                  let s = parts[j]
                   if paths.length() > 1 {
-                    println("[\{name}-\{p_idx}] \{s}")
+                    println("[\{labels[p_idx]}] \{s}")
                   } else {
                     println(s)
                   }

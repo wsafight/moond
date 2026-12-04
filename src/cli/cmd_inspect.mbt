@@ -17,17 +17,38 @@ async fn cmd_ls(args : ArrayView[String]) -> Int32 {
   }
   let url = "\{@protocol.daemon_base_url(port)}/apps"
   let headers = read_auth_headers()
-  let (hdr, body) = @http.get(url, headers~)
+  let res : Result[(@http.ResponseHeader, @http.MessageBody), Error] = Ok(
+    @http.get(url, headers~),
+  ) catch {
+    e => Err(e)
+  }
+  let (hdr, body) = match res {
+    Ok(v) => v
+    Err(e) => {
+      eprintln("[moond] error: failed to reach moond daemon: \{e}")
+      return 1
+    }
+  }
   if hdr.code == 401 {
-    println("[moond] error: unauthorized (token mismatch)")
+    eprintln("[moond] error: unauthorized (token mismatch)")
     return 1
   }
-  let raw_json = body.json()
+  let raw_json = body.json() catch {
+    e => {
+      eprintln("[moond] error: invalid response from daemon: \{e}")
+      return 1
+    }
+  }
   if as_json {
     println(raw_json.stringify())
     return 0
   }
-  let resp : @protocol.AppsResponse = @json.from_json(raw_json)
+  let resp : @protocol.AppsResponse = @json.from_json(raw_json) catch {
+    e => {
+      eprintln("[moond] error: failed to decode apps response: \{e}")
+      return 1
+    }
+  }
   if resp.apps.length() == 0 {
     println("No apps running (daemon pid=\{resp.daemon_pid}).")
     return 0
@@ -70,21 +91,43 @@ async fn cmd_monit(args : ArrayView[String]) -> Int32 {
   }
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
-    println("moond daemon is not running.")
+    eprintln("moond daemon is not running.")
     return 1
   }
   @signal.set_global_cancellation_signals([@signal.SIGINT, @signal.SIGTERM])
+  let mut exit_code : Int32 = 0
   ignore(
     @async.handle_cancellation(async fn() {
       while true {
         let url = "\{@protocol.daemon_base_url(port)}/apps"
         let headers = read_auth_headers()
-        let (hdr, body) = @http.get(url, headers~)
+        let res : Result[(@http.ResponseHeader, @http.MessageBody), Error] = Ok(
+          @http.get(url, headers~),
+        ) catch {
+          e => Err(e)
+        }
+        let (hdr, body) = match res {
+          Ok(v) => v
+          Err(e) => {
+            eprintln("[moond] error: failed to reach daemon: \{e}")
+            exit_code = 1
+            return
+          }
+        }
         if hdr.code != 200 {
-          println("[moond] error: daemon returned status \{hdr.code}")
+          eprintln("[moond] error: daemon returned status \{hdr.code}")
+          exit_code = 1
           return
         }
-        let resp : @protocol.AppsResponse = @json.from_json(body.json())
+        let resp : @protocol.AppsResponse = try {
+          @json.from_json(body.json())
+        } catch {
+          e => {
+            eprintln("[moond] error: invalid response from daemon: \{e}")
+            exit_code = 1
+            return
+          }
+        }
         let mut total_inst = 0
         let mut online_inst = 0
         let mut total_rss = 0L
@@ -103,7 +146,7 @@ async fn cmd_monit(args : ArrayView[String]) -> Int32 {
           println("\u{001b}[2J\u{001b}[H")
         }
         println(
-          "moond monit (v\{VERSION}) | daemon pid=\{resp.daemon_pid} | \{@sys.local_timestamp()} | Ctrl+C to exit",
+          "moond monit (v\{@protocol.VERSION}) | daemon pid=\{resp.daemon_pid} | \{@sys.local_timestamp()} | Ctrl+C to exit",
         )
         println(
           "Summary: apps=\{resp.apps.length()}  instances=\{online_inst}/\{total_inst} online  total_cpu=\{format_cpu_pct(total_cpu_tenths, "online")}  total_mem=\{format_memory(total_rss)}",
@@ -136,29 +179,47 @@ async fn cmd_monit(args : ArrayView[String]) -> Int32 {
       }
     }),
   )
-  0
+  exit_code
 }
 
 ///|
 async fn cmd_describe(args : ArrayView[String]) -> Int32 {
   if args.length() < 1 {
-    println("error: missing app name. Usage: moond describe <name>")
+    eprintln("error: missing app name. Usage: moond describe <name>")
     return 1
   }
   let name = args[0]
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
-    println("[moond] error: daemon is not running")
+    eprintln("[moond] error: daemon is not running")
     return 1
   }
   let url = "\{@protocol.daemon_base_url(port)}/apps"
   let headers = read_auth_headers()
-  let (hdr, body) = @http.get(url, headers~)
+  let res : Result[(@http.ResponseHeader, @http.MessageBody), Error] = Ok(
+    @http.get(url, headers~),
+  ) catch {
+    e => Err(e)
+  }
+  let (hdr, body) = match res {
+    Ok(v) => v
+    Err(e) => {
+      eprintln("[moond] error: failed to reach moond daemon: \{e}")
+      return 1
+    }
+  }
   if hdr.code == 401 {
-    println("[moond] error: unauthorized (token mismatch)")
+    eprintln("[moond] error: unauthorized (token mismatch)")
     return 1
   }
-  let resp : @protocol.AppsResponse = @json.from_json(body.json())
+  let resp : @protocol.AppsResponse = try {
+    @json.from_json(body.json())
+  } catch {
+    e => {
+      eprintln("[moond] error: invalid response from daemon: \{e}")
+      return 1
+    }
+  }
   for app in resp.apps {
     if app.name == name {
       println("App: \{app.name}")
@@ -213,12 +274,50 @@ async fn cmd_describe(args : ArrayView[String]) -> Int32 {
       return 0
     }
   }
-  println("[moond] error: app '\{name}' not found")
+  eprintln("[moond] error: app '\{name}' not found")
   1
 }
 
 ///|
-fn cmd_startup(exe_path : String, args : ArrayView[String]) -> Int32 {
+fn xml_escape(s : String) -> String {
+  let buf = StringBuilder()
+  for i = 0; i < s.length(); i = i + 1 {
+    let ch = s[i].to_int().unsafe_to_char()
+    match ch {
+      '&' => buf.write_string("&amp;")
+      '<' => buf.write_string("&lt;")
+      '>' => buf.write_string("&gt;")
+      '"' => buf.write_string("&quot;")
+      '\'' => buf.write_string("&apos;")
+      _ => buf.write_char(ch)
+    }
+  }
+  buf.to_string()
+}
+
+///|
+async fn resolve_exe_path(exe_path : String) -> String {
+  let real = @fs.realpath(exe_path) catch { _ => "" }
+  if real.length() > 0 {
+    return real
+  }
+  if exe_path.has_prefix("/") {
+    return exe_path
+  }
+  if exe_path.contains("/") {
+    let cwd = @env.current_dir().unwrap_or(".")
+    let joined = if cwd.has_suffix("/") {
+      "\{cwd}\{exe_path}"
+    } else {
+      "\{cwd}/\{exe_path}"
+    }
+    return @fs.realpath(joined) catch { _ => joined }
+  }
+  exe_path
+}
+
+///|
+async fn cmd_startup(exe_path : String, args : ArrayView[String]) -> Int32 {
   let target = if args.length() > 0 {
     args[0]
   } else {
@@ -227,6 +326,7 @@ fn cmd_startup(exe_path : String, args : ArrayView[String]) -> Int32 {
       _ => "systemd"
     }
   }
+  let abs_exe = resolve_exe_path(exe_path)
   let home = @protocol.moond_home()
   let port = @protocol.moond_port()
   if target == "systemd" {
@@ -241,10 +341,10 @@ fn cmd_startup(exe_path : String, args : ArrayView[String]) -> Int32 {
     println("")
     println("[Service]")
     println("Type=forking")
-    println("Environment=MOOND_HOME=\{home}")
+    println("Environment=\"MOOND_HOME=\{home}\"")
     println("Environment=MOOND_PORT=\{port}")
-    println("ExecStart=\{exe_path} resurrect")
-    println("ExecStop=\{exe_path} kill")
+    println("ExecStart=\"\{abs_exe}\" resurrect")
+    println("ExecStop=\"\{abs_exe}\" kill")
     println("Restart=on-failure")
     println("")
     println("[Install]")
@@ -265,13 +365,13 @@ fn cmd_startup(exe_path : String, args : ArrayView[String]) -> Int32 {
     println("  <string>io.moond.daemon</string>")
     println("  <key>ProgramArguments</key>")
     println("  <array>")
-    println("    <string>\{exe_path}</string>")
+    println("    <string>\{xml_escape(abs_exe)}</string>")
     println("    <string>resurrect</string>")
     println("  </array>")
     println("  <key>EnvironmentVariables</key>")
     println("  <dict>")
     println("    <key>MOOND_HOME</key>")
-    println("    <string>\{home}</string>")
+    println("    <string>\{xml_escape(home)}</string>")
     println("    <key>MOOND_PORT</key>")
     println("    <string>\{port}</string>")
     println("  </dict>")
@@ -281,7 +381,7 @@ fn cmd_startup(exe_path : String, args : ArrayView[String]) -> Int32 {
     println("</plist>")
     0
   } else {
-    println(
+    eprintln(
       "error: unsupported startup target '\{target}'. Use 'systemd' or 'launchd'.",
     )
     1

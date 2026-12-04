@@ -39,8 +39,21 @@ fn DaemonState::spawn_instance_loop(
   let task = self.group.spawn(allow_failure=true, async fn() {
     let mut consecutive_restarts : Int32 = 0
     while inst.desired_running && !self.shutting_down {
-      rotate_log_if_needed(inst.out_log, app.max_log_bytes, app.log_retain)
-      rotate_log_if_needed(inst.err_log, app.max_log_bytes, app.log_retain)
+      if app.merge_logs {
+        copytruncate_log_if_needed(
+          inst.out_log,
+          app.max_log_bytes,
+          app.log_retain,
+        )
+        copytruncate_log_if_needed(
+          inst.err_log,
+          app.max_log_bytes,
+          app.log_retain,
+        )
+      } else {
+        rotate_log_if_needed(inst.out_log, app.max_log_bytes, app.log_retain)
+        rotate_log_if_needed(inst.err_log, app.max_log_bytes, app.log_retain)
+      }
       let extra_env = build_instance_env(app, inst)
       let mut exit_code : Int32 = -1
       let mut run_started : Int64 = @async.now()

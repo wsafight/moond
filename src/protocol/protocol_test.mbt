@@ -290,3 +290,43 @@ test "cron_matches evaluates 5-field expressions accurately" {
   // Malformed expressions return false
   assert_false(@protocol.cron_matches("* * *", 0, 0, 1, 1, 0))
 }
+
+///|
+test "validate_app_name rejects empty, reserved, and path traversal names" {
+  assert_eq(@protocol.validate_app_name("my-app_1.0"), None)
+  assert_eq(@protocol.validate_app_name("api"), None)
+  assert_true(@protocol.validate_app_name("") is Some(_))
+  assert_true(@protocol.validate_app_name("all") is Some(_))
+  assert_true(@protocol.validate_app_name(".") is Some(_))
+  assert_true(@protocol.validate_app_name("..") is Some(_))
+  assert_true(@protocol.validate_app_name("../escape") is Some(_))
+  assert_true(@protocol.validate_app_name("a/b") is Some(_))
+  assert_true(@protocol.validate_app_name("api:0") is Some(_))
+}
+
+///|
+test "constant_time_eq compares strings accurately" {
+  assert_true(@protocol.constant_time_eq("Bearer abc123", "Bearer abc123"))
+  assert_false(@protocol.constant_time_eq("Bearer abc123", "Bearer abc124"))
+  assert_false(@protocol.constant_time_eq("Bearer abc", "Bearer abc123"))
+  assert_true(@protocol.constant_time_eq("", ""))
+}
+
+///|
+test "parse_apply_request accepts both wrapped ApplyRequest and legacy StartRequest" {
+  let base_cfg =
+    #|[{"name": "svc", "cmd": "/bin/true"}]
+  let start_req = @protocol.parse_config_json(base_cfg, ".")[0]
+  let wrapped : @protocol.ApplyRequest = { app: start_req, wait_ms: 1500 }
+  let parsed_wrapped = @protocol.parse_apply_request(
+    @utf8.encode(@json.ToJson::to_json(wrapped).stringify()),
+  )
+  assert_eq(parsed_wrapped.app.name, "svc")
+  assert_eq(parsed_wrapped.wait_ms, 1500)
+
+  let parsed_legacy = @protocol.parse_apply_request(
+    @utf8.encode(@json.ToJson::to_json(start_req).stringify()),
+  )
+  assert_eq(parsed_legacy.app.name, "svc")
+  assert_eq(parsed_legacy.wait_ms, 300)
+}

@@ -28,8 +28,31 @@ async fn send_api_resp(
 ///|
 fn is_authorized(state : DaemonState, req : @http.RequestHeader) -> Bool {
   match req.headers.get(@http.CaseInsensitiveString("authorization")) {
-    Some(val) => val == "Bearer \{state.token}"
+    Some(val) => @protocol.constant_time_eq(val, "Bearer \{state.token}")
     None => false
+  }
+}
+
+///|
+async fn[T] handle_json_post(
+  conn : @http.ServerConnection,
+  label : String,
+  fail_status : Int32,
+  fail_reason : String,
+  parser : (Bytes) -> T raise,
+  action : async (T) -> (Bool, String),
+) -> Unit {
+  let body = conn.read_all()
+  let parsed : Result[T, Error] = Ok(parser(body)) catch { e => Err(e) }
+  match parsed {
+    Err(e) =>
+      send_api_resp(conn, 400, "Bad Request", false, "invalid \{label}: \{e}")
+    Ok(req) => {
+      let (ok, message) = action(req)
+      let code = if ok { 200 } else { fail_status }
+      let reason = if ok { "OK" } else { fail_reason }
+      send_api_resp(conn, code, reason, ok, message)
+    }
   }
 }
 
@@ -60,204 +83,82 @@ async fn handle_request(
       }
       send_json(conn, 200, "OK", @json.ToJson::to_json(resp))
     }
-    (@http.Post, "/apps/start") => {
-      let body = conn.read_all()
-      let parsed : Result[@protocol.StartRequest, Error] = Ok(
-        @protocol.parse_start_request(body),
-      ) catch {
-        e => Err(e)
-      }
-      match parsed {
-        Err(e) =>
-          send_api_resp(
-            conn,
-            400,
-            "Bad Request",
-            false,
-            "invalid start request: \{e}",
-          )
-        Ok(start_req) => {
-          let (ok, message) = state.start_app(start_req)
-          let code = if ok { 200 } else { 400 }
-          let reason = if ok { "OK" } else { "Bad Request" }
-          send_api_resp(conn, code, reason, ok, message)
-        }
-      }
-    }
-    (@http.Post, "/apps/apply") => {
-      let body = conn.read_all()
-      let parsed : Result[@protocol.StartRequest, Error] = Ok(
-        @protocol.parse_start_request(body),
-      ) catch {
-        e => Err(e)
-      }
-      match parsed {
-        Err(e) =>
-          send_api_resp(
-            conn,
-            400,
-            "Bad Request",
-            false,
-            "invalid apply request: \{e}",
-          )
-        Ok(apply_req) => {
-          let (ok, message) = state.apply_app(apply_req, 300)
-          let code = if ok { 200 } else { 400 }
-          let reason = if ok { "OK" } else { "Bad Request" }
-          send_api_resp(conn, code, reason, ok, message)
-        }
-      }
-    }
-    (@http.Post, "/apps/stop") => {
-      let body = conn.read_all()
-      let parsed : Result[@protocol.NameRequest, Error] = Ok(
-        @protocol.parse_name_request(body),
-      ) catch {
-        e => Err(e)
-      }
-      match parsed {
-        Err(e) =>
-          send_api_resp(
-            conn,
-            400,
-            "Bad Request",
-            false,
-            "invalid stop request: \{e}",
-          )
-        Ok(name_req) => {
-          let (ok, message) = state.stop_app(name_req.name)
-          let code = if ok { 200 } else { 404 }
-          let reason = if ok { "OK" } else { "Not Found" }
-          send_api_resp(conn, code, reason, ok, message)
-        }
-      }
-    }
-    (@http.Post, "/apps/restart") => {
-      let body = conn.read_all()
-      let parsed : Result[@protocol.NameRequest, Error] = Ok(
-        @protocol.parse_name_request(body),
-      ) catch {
-        e => Err(e)
-      }
-      match parsed {
-        Err(e) =>
-          send_api_resp(
-            conn,
-            400,
-            "Bad Request",
-            false,
-            "invalid restart request: \{e}",
-          )
-        Ok(name_req) => {
-          let (ok, message) = state.restart_app(name_req.name)
-          let code = if ok { 200 } else { 404 }
-          let reason = if ok { "OK" } else { "Not Found" }
-          send_api_resp(conn, code, reason, ok, message)
-        }
-      }
-    }
-    (@http.Post, "/apps/reload") => {
-      let body = conn.read_all()
-      let parsed : Result[@protocol.ReloadRequest, Error] = Ok(
-        @protocol.parse_reload_request(body),
-      ) catch {
-        e => Err(e)
-      }
-      match parsed {
-        Err(e) =>
-          send_api_resp(
-            conn,
-            400,
-            "Bad Request",
-            false,
-            "invalid reload request: \{e}",
-          )
-        Ok(reload_req) => {
-          let (ok, message) = state.reload_app(
-            reload_req.name,
-            reload_req.wait_ms,
-          )
-          let code = if ok { 200 } else { 404 }
-          let reason = if ok { "OK" } else { "Not Found" }
-          send_api_resp(conn, code, reason, ok, message)
-        }
-      }
-    }
-    (@http.Post, "/apps/scale") => {
-      let body = conn.read_all()
-      let parsed : Result[@protocol.ScaleRequest, Error] = Ok(
-        @protocol.parse_scale_request(body),
-      ) catch {
-        e => Err(e)
-      }
-      match parsed {
-        Err(e) =>
-          send_api_resp(
-            conn,
-            400,
-            "Bad Request",
-            false,
-            "invalid scale request: \{e}",
-          )
-        Ok(scale_req) => {
-          let (ok, message) = state.scale_app(
-            scale_req.name,
-            scale_req.instances,
-          )
-          let code = if ok { 200 } else { 400 }
-          let reason = if ok { "OK" } else { "Bad Request" }
-          send_api_resp(conn, code, reason, ok, message)
-        }
-      }
-    }
-    (@http.Post, "/apps/delete") => {
-      let body = conn.read_all()
-      let parsed : Result[@protocol.NameRequest, Error] = Ok(
-        @protocol.parse_name_request(body),
-      ) catch {
-        e => Err(e)
-      }
-      match parsed {
-        Err(e) =>
-          send_api_resp(
-            conn,
-            400,
-            "Bad Request",
-            false,
-            "invalid delete request: \{e}",
-          )
-        Ok(name_req) => {
-          let (ok, message) = state.delete_app(name_req.name)
-          let code = if ok { 200 } else { 404 }
-          let reason = if ok { "OK" } else { "Not Found" }
-          send_api_resp(conn, code, reason, ok, message)
-        }
-      }
-    }
-    (@http.Post, "/apps/flush") => {
-      let body = conn.read_all()
-      let parsed : Result[@protocol.FlushRequest, Error] = Ok(
-        @protocol.parse_flush_request(body),
-      ) catch {
-        e => Err(e)
-      }
-      match parsed {
-        Err(e) =>
-          send_api_resp(
-            conn,
-            400,
-            "Bad Request",
-            false,
-            "invalid flush request: \{e}",
-          )
-        Ok(flush_req) => {
-          let (ok, message) = state.flush_logs(flush_req.name)
-          let code = if ok { 200 } else { 404 }
-          let reason = if ok { "OK" } else { "Not Found" }
-          send_api_resp(conn, code, reason, ok, message)
-        }
-      }
-    }
+    (@http.Post, "/apps/start") =>
+      handle_json_post(
+        conn,
+        "start request",
+        400,
+        "Bad Request",
+        @protocol.parse_start_request,
+        async fn(start_req) { state.start_app(start_req) },
+      )
+    (@http.Post, "/apps/apply") =>
+      handle_json_post(
+        conn,
+        "apply request",
+        400,
+        "Bad Request",
+        @protocol.parse_apply_request,
+        async fn(apply_req) { state.apply_app(apply_req.app, apply_req.wait_ms) },
+      )
+    (@http.Post, "/apps/stop") =>
+      handle_json_post(
+        conn,
+        "stop request",
+        404,
+        "Not Found",
+        @protocol.parse_name_request,
+        async fn(name_req) { state.stop_app(name_req.name) },
+      )
+    (@http.Post, "/apps/restart") =>
+      handle_json_post(
+        conn,
+        "restart request",
+        404,
+        "Not Found",
+        @protocol.parse_name_request,
+        async fn(name_req) { state.restart_app(name_req.name) },
+      )
+    (@http.Post, "/apps/reload") =>
+      handle_json_post(
+        conn,
+        "reload request",
+        404,
+        "Not Found",
+        @protocol.parse_reload_request,
+        async fn(reload_req) {
+          state.reload_app(reload_req.name, reload_req.wait_ms)
+        },
+      )
+    (@http.Post, "/apps/scale") =>
+      handle_json_post(
+        conn,
+        "scale request",
+        400,
+        "Bad Request",
+        @protocol.parse_scale_request,
+        async fn(scale_req) {
+          state.scale_app(scale_req.name, scale_req.instances)
+        },
+      )
+    (@http.Post, "/apps/delete") =>
+      handle_json_post(
+        conn,
+        "delete request",
+        404,
+        "Not Found",
+        @protocol.parse_name_request,
+        async fn(name_req) { state.delete_app(name_req.name) },
+      )
+    (@http.Post, "/apps/flush") =>
+      handle_json_post(
+        conn,
+        "flush request",
+        404,
+        "Not Found",
+        @protocol.parse_flush_request,
+        async fn(flush_req) { state.flush_logs(flush_req.name) },
+      )
     (@http.Post, "/state/save") => {
       conn.skip_request_body() catch {
         _ => ()
@@ -303,20 +204,25 @@ pub async fn run_daemon(detach : Bool) -> Unit {
   @fs.mkdir(@protocol.logs_dir(home), recursive=true, allow_existing=true)
   let pid_file = @protocol.daemon_pid_file(home)
   let token_file = @protocol.daemon_token_file(home)
+  let addr = @socket.Addr::parse("127.0.0.1:\{port}")
+  // Bind port BEFORE writing token/pid files so a duplicate daemon cannot clobber an active daemon's credentials.
+  let server = @http.Server::Server(addr, reuse_addr=true)
   let token = @protocol.generate_token()
+  let token_tmp = "\{token_file}.tmp"
   @fs.write_text(
-    token_file,
+    token_tmp,
     "\{token}\n",
     create_mode=@fs.CreateOrTruncate,
     permission=0o600,
   )
+  @fs.rename(token_tmp, token_file, replace=true)
+  let pid_tmp = "\{pid_file}.tmp"
   @fs.write_text(
-    pid_file,
+    pid_tmp,
     "\{@sys.getpid()}\n",
     create_mode=@fs.CreateOrTruncate,
   )
-  let addr = @socket.Addr::parse("127.0.0.1:\{port}")
-  let server = @http.Server::Server(addr, reuse_addr=true)
+  @fs.rename(pid_tmp, pid_file, replace=true)
   @async.with_task_group(async fn(group) {
     let state : DaemonState = {
       home,

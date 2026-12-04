@@ -3,11 +3,9 @@ async fn DaemonState::start_app(
   self : DaemonState,
   req : @protocol.StartRequest,
 ) -> (Bool, String) {
-  if req.name.length() == 0 {
-    return (false, "app name cannot be empty")
-  }
-  if req.name == "all" {
-    return (false, "app name 'all' is reserved")
+  match @protocol.validate_app_name(req.name) {
+    Some(err) => return (false, err)
+    None => ()
   }
   if req.cmd.length() == 0 {
     return (false, "command cannot be empty")
@@ -94,6 +92,7 @@ async fn DaemonState::start_app(
     },
     merge_logs: req.merge_logs,
     log_time: req.log_time,
+    op_lock: @async.Semaphore(1),
     instances,
   }
   if app.watch.length() > 0 {
@@ -120,6 +119,11 @@ async fn DaemonState::apply_app(
   match self.apps.get(req.name) {
     None => self.start_app(req)
     Some(app) => {
+      if req.cmd.length() == 0 {
+        return (false, "command cannot be empty")
+      }
+      app.op_lock.acquire()
+      defer app.op_lock.release()
       app.cmd = req.cmd
       app.args = req.args
       app.cwd = req.cwd
@@ -142,6 +146,7 @@ async fn DaemonState::apply_app(
       }
       app.max_memory_bytes = req.max_memory_bytes
       app.cron_restart = req.cron_restart
+      app.last_cron_key = 0L
       app.health_url = req.health_url
       app.health_tcp = req.health_tcp
       app.health_interval_ms = if req.health_interval_ms > 0 {
@@ -154,6 +159,8 @@ async fn DaemonState::apply_app(
       } else {
         @protocol.DEFAULT_HEALTH_RETRIES
       }
+      app.health_failures = 0
+      app.last_health_check_ms = 0L
       app.log_retain = if req.log_retain > 0 {
         req.log_retain
       } else {
@@ -177,16 +184,20 @@ async fn DaemonState::apply_app(
           app.watch,
           app.ignore_watch,
         )
+      } else {
+        app.watch_fingerprint = 0UL
       }
       let target = if req.instances > 0 { req.instances } else { 1 }
       // Adjust instance count before rolling reload
       if target < app.instances.length() {
+        let removed : Array[ManagedInstance] = []
         while app.instances.length() > target {
           match app.instances.pop() {
-            Some(inst) => DaemonState::stop_instance(inst)
+            Some(inst) => removed.push(inst)
             None => break
           }
         }
+        DaemonState::stop_instances_concurrent(removed)
       } else if target > app.instances.length() {
         let current = app.instances.length()
         for i = current; i < target; i = i + 1 {
@@ -215,7 +226,8 @@ async fn DaemonState::apply_app(
           app.instances.push(inst)
         }
       }
-      let (ok, _) = self.reload_app(req.name, wait_ms)
+      let step_wait = if wait_ms > 0 { wait_ms } else { 300 }
+      let (ok, _) = self.reload_app_unlocked(app, None, step_wait)
       if ok {
         (true, "updated & reloaded '\{req.name}' (\{target} instance(s))")
       } else {

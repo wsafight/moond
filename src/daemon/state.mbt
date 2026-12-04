@@ -42,11 +42,19 @@ async fn DaemonState::save_state(self : DaemonState) -> (Bool, String) {
   }
   let saved : @protocol.SavedState = { apps: saved_apps, }
   let path = @protocol.state_file(self.home)
+  let tmp_path = "\{path}.tmp"
   let text = @json.ToJson::to_json(saved).stringify()
-  let res : Result[Unit, Error] = Ok(
-    @fs.write_text(path, text, create_mode=@fs.CreateOrTruncate),
-  ) catch {
-    e => Err(e)
+  let res : Result[Unit, Error] = try {
+    @fs.write_text(tmp_path, text, create_mode=@fs.CreateOrTruncate)
+    @fs.rename(tmp_path, path, replace=true)
+    Ok(())
+  } catch {
+    e => {
+      @fs.remove(tmp_path, allow_missing=true) catch {
+        _ => ()
+      }
+      Err(e)
+    }
   }
   match res {
     Ok(_) => (true, "saved \{saved_apps.length()} app(s) to \{path}")
@@ -73,18 +81,29 @@ async fn DaemonState::resurrect_state(self : DaemonState) -> (Bool, String) {
     Ok(saved) => {
       let mut started = 0
       let mut skipped = 0
+      let failures : Array[String] = []
       for req in saved.apps {
         match self.apps.get(req.name) {
           Some(_) => skipped = skipped + 1
           None => {
-            let (ok, _) = self.start_app(req)
+            let (ok, msg) = self.start_app(req)
             if ok {
               started = started + 1
+            } else {
+              failures.push("\{req.name}: \{msg}")
             }
           }
         }
       }
-      (true, "resurrected \{started} app(s) (\{skipped} already running)")
+      if failures.length() > 0 {
+        let joined = failures.join("; ")
+        (
+          false,
+          "resurrected \{started} app(s) (\{skipped} already running, \{failures.length()} failed: \{joined})",
+        )
+      } else {
+        (true, "resurrected \{started} app(s) (\{skipped} already running)")
+      }
     }
   }
 }

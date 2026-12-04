@@ -18,7 +18,9 @@ async fn DaemonState::stop_app(
   let (name, inst_id) = @protocol.parse_target(target)
   match self.apps.get(name) {
     None => (false, "app '\{name}' not found")
-    Some(app) =>
+    Some(app) => {
+      app.op_lock.acquire()
+      defer app.op_lock.release()
       match inst_id {
         Some(id) =>
           if id >= 0 && id < app.instances.length() {
@@ -32,6 +34,7 @@ async fn DaemonState::stop_app(
           (true, "stopped '\{name}'")
         }
       }
+    }
   }
 }
 
@@ -61,7 +64,9 @@ async fn DaemonState::restart_app(
   let (name, inst_id) = @protocol.parse_target(target)
   match self.apps.get(name) {
     None => (false, "app '\{name}' not found")
-    Some(app) =>
+    Some(app) => {
+      app.op_lock.acquire()
+      defer app.op_lock.release()
       match inst_id {
         Some(id) =>
           if id >= 0 && id < app.instances.length() {
@@ -82,6 +87,46 @@ async fn DaemonState::restart_app(
           (true, "restarted '\{name}'")
         }
       }
+    }
+  }
+}
+
+///|
+async fn DaemonState::reload_app_unlocked(
+  self : DaemonState,
+  app : ManagedApp,
+  inst_id : Int32?,
+  step_wait : Int32,
+) -> (Bool, String) {
+  match inst_id {
+    Some(id) =>
+      if id >= 0 && id < app.instances.length() {
+        let inst = app.instances[id]
+        DaemonState::stop_instance(inst)
+        self.spawn_instance_loop(app, inst)
+        wait_for_readiness(app, step_wait)
+        (true, "reloaded '\{app.name}:\{id}'")
+      } else {
+        (false, "instance id \{id} out of range for '\{app.name}'")
+      }
+    None => {
+      for i = 0; i < app.instances.length(); i = i + 1 {
+        let inst = app.instances[i]
+        DaemonState::stop_instance(inst)
+        self.spawn_instance_loop(app, inst)
+        if i + 1 < app.instances.length() {
+          wait_for_readiness(app, step_wait)
+        } else if app.health_url.length() > 0 || app.health_tcp.length() > 0 {
+          wait_for_readiness(app, step_wait)
+        } else {
+          @async.sleep(80)
+        }
+      }
+      (
+        true,
+        "reloaded '\{app.name}' (\{app.instances.length()} instance(s) rolling)",
+      )
+    }
   }
 }
 
@@ -105,37 +150,11 @@ async fn DaemonState::reload_app(
   let (name, inst_id) = @protocol.parse_target(target)
   match self.apps.get(name) {
     None => (false, "app '\{name}' not found")
-    Some(app) =>
-      match inst_id {
-        Some(id) =>
-          if id >= 0 && id < app.instances.length() {
-            let inst = app.instances[id]
-            DaemonState::stop_instance(inst)
-            self.spawn_instance_loop(app, inst)
-            wait_for_readiness(app, step_wait)
-            (true, "reloaded '\{name}:\{id}'")
-          } else {
-            (false, "instance id \{id} out of range for '\{name}'")
-          }
-        None => {
-          for i = 0; i < app.instances.length(); i = i + 1 {
-            let inst = app.instances[i]
-            DaemonState::stop_instance(inst)
-            self.spawn_instance_loop(app, inst)
-            if i + 1 < app.instances.length() {
-              wait_for_readiness(app, step_wait)
-            } else if app.health_url.length() > 0 || app.health_tcp.length() > 0 {
-              wait_for_readiness(app, step_wait)
-            } else {
-              @async.sleep(80)
-            }
-          }
-          (
-            true,
-            "reloaded '\{name}' (\{app.instances.length()} instance(s) rolling)",
-          )
-        }
-      }
+    Some(app) => {
+      app.op_lock.acquire()
+      defer app.op_lock.release()
+      self.reload_app_unlocked(app, inst_id, step_wait)
+    }
   }
 }
 
@@ -151,6 +170,8 @@ async fn DaemonState::scale_app(
   match self.apps.get(name) {
     None => (false, "app '\{name}' not found")
     Some(app) => {
+      app.op_lock.acquire()
+      defer app.op_lock.release()
       let current = app.instances.length()
       if target == current {
         return (true, "app '\{name}' already has \{current} instance(s)")
@@ -185,12 +206,14 @@ async fn DaemonState::scale_app(
         @async.sleep(80)
         (true, "scaled '\{name}' from \{current} to \{target} instance(s)")
       } else {
+        let removed : Array[ManagedInstance] = []
         while app.instances.length() > target {
           match app.instances.pop() {
-            Some(inst) => DaemonState::stop_instance(inst)
+            Some(inst) => removed.push(inst)
             None => break
           }
         }
+        DaemonState::stop_instances_concurrent(removed)
         (true, "scaled '\{name}' from \{current} to \{target} instance(s)")
       }
     }
@@ -220,6 +243,8 @@ async fn DaemonState::delete_app(
   match self.apps.get(target) {
     None => (false, "app '\{target}' not found")
     Some(app) => {
+      app.op_lock.acquire()
+      defer app.op_lock.release()
       DaemonState::stop_instances_concurrent(app.instances)
       self.apps.remove(target)
       (true, "deleted '\{target}'")

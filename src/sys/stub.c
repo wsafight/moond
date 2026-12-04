@@ -7,6 +7,7 @@
 #ifdef _WIN32
 #include <process.h>
 #include <windows.h>
+#include <psapi.h>
 
 MOONBIT_FFI_EXPORT
 int32_t moond_getpid(void) {
@@ -40,14 +41,35 @@ int32_t moond_kill_group(int32_t pid, int32_t sig) {
 
 MOONBIT_FFI_EXPORT
 int64_t moond_process_rss_bytes(int32_t pid) {
-  (void)pid;
-  return 0;
+  if (pid <= 0) return 0;
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, (DWORD)pid);
+  if (!h) return 0;
+  PROCESS_MEMORY_COUNTERS pmc;
+  int64_t rss = 0;
+  if (GetProcessMemoryInfo(h, &pmc, sizeof(pmc))) {
+    rss = (int64_t)pmc.WorkingSetSize;
+  }
+  CloseHandle(h);
+  return rss;
 }
 
 MOONBIT_FFI_EXPORT
 int64_t moond_process_cpu_ms(int32_t pid) {
-  (void)pid;
-  return 0;
+  if (pid <= 0) return 0;
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+  if (!h) return 0;
+  FILETIME create_t, exit_t, kernel_t, user_t;
+  int64_t cpu_ms = 0;
+  if (GetProcessTimes(h, &create_t, &exit_t, &kernel_t, &user_t)) {
+    ULARGE_INTEGER k, u;
+    k.LowPart = kernel_t.dwLowDateTime;
+    k.HighPart = kernel_t.dwHighDateTime;
+    u.LowPart = user_t.dwLowDateTime;
+    u.HighPart = user_t.dwHighDateTime;
+    cpu_ms = (int64_t)((k.QuadPart + u.QuadPart) / 10000ULL);
+  }
+  CloseHandle(h);
+  return cpu_ms;
 }
 
 MOONBIT_FFI_EXPORT
@@ -92,13 +114,45 @@ int32_t moond_kill_group(int32_t pid, int32_t sig) {
   return (int32_t)kill((pid_t)pid, (int)sig);
 }
 
+#if defined(__APPLE__)
+static int32_t cached_taskinfo_pid = -1;
+static uint64_t cached_taskinfo_ns = 0;
+static struct proc_taskinfo cached_taskinfo;
+static mach_timebase_info_data_t cached_tb = {0, 0};
+
+static int fetch_apple_taskinfo(int32_t pid, struct proc_taskinfo *out) {
+  if (cached_tb.denom == 0) {
+    if (mach_timebase_info(&cached_tb) != KERN_SUCCESS || cached_tb.denom == 0) {
+      return 0;
+    }
+  }
+  uint64_t ticks = mach_absolute_time();
+  uint64_t now_ns = (ticks / cached_tb.denom) * cached_tb.numer +
+                    ((ticks % cached_tb.denom) * cached_tb.numer) / cached_tb.denom;
+  if (pid == cached_taskinfo_pid && now_ns >= cached_taskinfo_ns &&
+      (now_ns - cached_taskinfo_ns) < 50000000ULL) {
+    *out = cached_taskinfo;
+    return 1;
+  }
+  struct proc_taskinfo info;
+  int ret = proc_pidinfo((int)pid, PROC_PIDTASKINFO, 0, &info, (int)sizeof(info));
+  if (ret == (int)sizeof(info)) {
+    cached_taskinfo_pid = pid;
+    cached_taskinfo_ns = now_ns;
+    cached_taskinfo = info;
+    *out = info;
+    return 1;
+  }
+  return 0;
+}
+#endif
+
 MOONBIT_FFI_EXPORT
 int64_t moond_process_rss_bytes(int32_t pid) {
   if (pid <= 0) return 0;
 #if defined(__APPLE__)
   struct proc_taskinfo info;
-  int ret = proc_pidinfo((int)pid, PROC_PIDTASKINFO, 0, &info, (int)sizeof(info));
-  if (ret == (int)sizeof(info)) {
+  if (fetch_apple_taskinfo(pid, &info)) {
     return (int64_t)info.pti_resident_size;
   }
   return 0;
@@ -129,15 +183,11 @@ int64_t moond_process_cpu_ms(int32_t pid) {
   if (pid <= 0) return 0;
 #if defined(__APPLE__)
   struct proc_taskinfo info;
-  int ret = proc_pidinfo((int)pid, PROC_PIDTASKINFO, 0, &info, (int)sizeof(info));
-  if (ret == (int)sizeof(info)) {
-    mach_timebase_info_data_t tb;
-    if (mach_timebase_info(&tb) == KERN_SUCCESS && tb.denom > 0) {
-      uint64_t total_ticks = info.pti_total_user + info.pti_total_system;
-      uint64_t ns = (total_ticks / tb.denom) * tb.numer +
-                    ((total_ticks % tb.denom) * tb.numer) / tb.denom;
-      return (int64_t)(ns / 1000000ULL);
-    }
+  if (fetch_apple_taskinfo(pid, &info) && cached_tb.denom > 0) {
+    uint64_t total_ticks = info.pti_total_user + info.pti_total_system;
+    uint64_t ns = (total_ticks / cached_tb.denom) * cached_tb.numer +
+                  ((total_ticks % cached_tb.denom) * cached_tb.numer) / cached_tb.denom;
+    return (int64_t)(ns / 1000000ULL);
   }
   return 0;
 #elif defined(__linux__)
@@ -209,6 +259,27 @@ int32_t moond_local_time_part(int32_t kind) {
     case 6: return (int32_t)t.tm_wday;
     default: return 0;
   }
+}
+
+MOONBIT_FFI_EXPORT
+int64_t moond_local_time_packed(void) {
+  time_t now = time(NULL);
+  struct tm t;
+#ifdef _WIN32
+  localtime_s(&t, &now);
+#else
+  localtime_r(&now, &t);
+#endif
+  uint64_t year = (uint64_t)(t.tm_year + 1900) & 0xFFFFULL;
+  uint64_t mon = (uint64_t)(t.tm_mon + 1) & 0xFULL;
+  uint64_t day = (uint64_t)t.tm_mday & 0x1FULL;
+  uint64_t hour = (uint64_t)t.tm_hour & 0x1FULL;
+  uint64_t min = (uint64_t)t.tm_min & 0x3FULL;
+  uint64_t sec = (uint64_t)t.tm_sec & 0x3FULL;
+  uint64_t wday = (uint64_t)t.tm_wday & 0x7ULL;
+  uint64_t packed = (year << 29) | (mon << 25) | (day << 20) |
+                    (hour << 15) | (min << 9) | (sec << 3) | wday;
+  return (int64_t)packed;
 }
 
 MOONBIT_FFI_EXPORT

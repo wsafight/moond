@@ -67,6 +67,7 @@ fn make_test_app(
     log_retain: 3,
     merge_logs: false,
     log_time: false,
+    op_lock: @async.Semaphore(1),
     instances,
   }
 }
@@ -159,6 +160,13 @@ async test "DaemonState rejects invalid start and missing app actions" {
     let reserved_all : @protocol.StartRequest = { ..base_req, name: "all", }
     let (ok_all, _) = state.start_app(reserved_all)
     assert_false(ok_all)
+
+    let traversal_names = ["../evil", "a/b", "a\\b", ".", "..", "api:0", "my app"]
+    for bad_name in traversal_names {
+      let bad_req : @protocol.StartRequest = { ..base_req, name: bad_name, }
+      let (ok_bad, _) = state.start_app(bad_req)
+      assert_false(ok_bad)
+    }
 
     let empty_cmd : @protocol.StartRequest = {
       ..base_req,

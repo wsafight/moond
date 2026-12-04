@@ -17,7 +17,7 @@ async fn start_from_config(
   }
   let port = @protocol.moond_port()
   if !ensure_daemon_running(exe_path, port) {
-    println("error: failed to start moond daemon on port \{port}")
+    eprintln("error: failed to start moond daemon on port \{port}")
     return 1
   }
   let mut failed = 0
@@ -26,7 +26,7 @@ async fn start_from_config(
     if ok {
       println("[moond] \{msg}")
     } else {
-      println("[moond] error (\{req.name}): \{msg}")
+      eprintln("[moond] error (\{req.name}): \{msg}")
       failed = failed + 1
     }
   }
@@ -53,7 +53,17 @@ async fn cmd_apply(exe_path : String, args : ArrayView[String]) -> Int32 {
       env_profile = args[i + 1]
       i = i + 2
     } else if (arg == "--wait" || arg == "--wait-ms") && i + 1 < args.length() {
-      wait_ms = @string.parse_int(args[i + 1]) catch { _ => 300 }
+      let parsed = @string.parse_int(args[i + 1]) catch {
+        _ => {
+          eprintln("[moond] error: invalid --wait value '\{args[i + 1]}'")
+          return 1
+        }
+      }
+      if parsed <= 0 {
+        eprintln("[moond] error: --wait must be a positive integer")
+        return 1
+      }
+      wait_ms = parsed
       i = i + 2
     } else if config_path.length() == 0 {
       config_path = arg
@@ -63,7 +73,7 @@ async fn cmd_apply(exe_path : String, args : ArrayView[String]) -> Int32 {
     }
   }
   if config_path.length() == 0 {
-    println(
+    eprintln(
       "error: missing config file. Usage: moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]",
     )
     return 1
@@ -80,17 +90,21 @@ async fn cmd_apply(exe_path : String, args : ArrayView[String]) -> Int32 {
   }
   let port = @protocol.moond_port()
   if !ensure_daemon_running(exe_path, port) {
-    println("error: failed to start moond daemon on port \{port}")
+    eprintln("error: failed to start moond daemon on port \{port}")
     return 1
   }
-  ignore(wait_ms)
   let mut failed = 0
   for req in reqs {
-    let (ok, msg) = post_api(port, "/apps/apply", @json.ToJson::to_json(req))
+    let apply_req : @protocol.ApplyRequest = { app: req, wait_ms, }
+    let (ok, msg) = post_api(
+      port,
+      "/apps/apply",
+      @json.ToJson::to_json(apply_req),
+    )
     if ok {
       println("[moond] \{msg}")
     } else {
-      println("[moond] error (\{req.name}): \{msg}")
+      eprintln("[moond] error (\{req.name}): \{msg}")
       failed = failed + 1
     }
   }
@@ -144,7 +158,17 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
       name = args[i + 1]
       i = i + 2
     } else if (arg == "-i" || arg == "--instances") && i + 1 < args.length() {
-      instances = @string.parse_int(args[i + 1]) catch { _ => 1 }
+      let parsed = @string.parse_int(args[i + 1]) catch {
+        _ => {
+          eprintln("[moond] error: invalid --instances value '\{args[i + 1]}'")
+          return 1
+        }
+      }
+      if parsed <= 0 {
+        eprintln("[moond] error: --instances must be >= 1")
+        return 1
+      }
+      instances = parsed
       i = i + 2
     } else if (arg == "-e" || arg == "--env") && i + 1 < args.length() {
       match parse_kv(args[i + 1]) {
@@ -160,22 +184,40 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
       i = i + 2
     } else if arg == "--max-restarts" && i + 1 < args.length() {
       max_restarts = @string.parse_int(args[i + 1]) catch {
-        _ => @protocol.DEFAULT_MAX_RESTARTS
+        _ => {
+          eprintln(
+            "[moond] error: invalid --max-restarts value '\{args[i + 1]}'",
+          )
+          return 1
+        }
       }
       i = i + 2
     } else if arg == "--restart-delay" && i + 1 < args.length() {
       restart_delay_ms = @string.parse_int(args[i + 1]) catch {
-        _ => @protocol.DEFAULT_RESTART_DELAY_MS
+        _ => {
+          eprintln(
+            "[moond] error: invalid --restart-delay value '\{args[i + 1]}'",
+          )
+          return 1
+        }
       }
       i = i + 2
     } else if arg == "--min-uptime" && i + 1 < args.length() {
       min_uptime_ms = @string.parse_int64(args[i + 1]) catch {
-        _ => @protocol.DEFAULT_MIN_UPTIME_MS
+        _ => {
+          eprintln("[moond] error: invalid --min-uptime value '\{args[i + 1]}'")
+          return 1
+        }
       }
       i = i + 2
     } else if arg == "--max-log-bytes" && i + 1 < args.length() {
       max_log_bytes = @string.parse_int64(args[i + 1]) catch {
-        _ => @protocol.DEFAULT_MAX_LOG_BYTES
+        _ => {
+          eprintln(
+            "[moond] error: invalid --max-log-bytes value '\{args[i + 1]}'",
+          )
+          return 1
+        }
       }
       i = i + 2
     } else if arg == "--watch" || arg == "-w" {
@@ -193,19 +235,29 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
       i = i + 2
     } else if arg == "--watch-delay" && i + 1 < args.length() {
       watch_delay_ms = @string.parse_int(args[i + 1]) catch {
-        _ => @protocol.DEFAULT_WATCH_DELAY_MS
+        _ => {
+          eprintln(
+            "[moond] error: invalid --watch-delay value '\{args[i + 1]}'",
+          )
+          return 1
+        }
       }
       i = i + 2
     } else if arg == "--kill-timeout" && i + 1 < args.length() {
       kill_timeout_ms = @string.parse_int(args[i + 1]) catch {
-        _ => @protocol.DEFAULT_KILL_TIMEOUT_MS
+        _ => {
+          eprintln(
+            "[moond] error: invalid --kill-timeout value '\{args[i + 1]}'",
+          )
+          return 1
+        }
       }
       i = i + 2
     } else if arg == "--max-memory-restart" && i + 1 < args.length() {
       match @protocol.parse_memory_bytes(args[i + 1]) {
         Some(bytes) => max_memory_bytes = bytes
         None => {
-          println(
+          eprintln(
             "[moond] error: invalid --max-memory-restart value '\{args[i + 1]}'",
           )
           return 1
@@ -223,17 +275,30 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
       i = i + 2
     } else if arg == "--health-interval" && i + 1 < args.length() {
       health_interval_ms = @string.parse_int(args[i + 1]) catch {
-        _ => @protocol.DEFAULT_HEALTH_INTERVAL_MS
+        _ => {
+          eprintln(
+            "[moond] error: invalid --health-interval value '\{args[i + 1]}'",
+          )
+          return 1
+        }
       }
       i = i + 2
     } else if arg == "--health-retries" && i + 1 < args.length() {
       health_retries = @string.parse_int(args[i + 1]) catch {
-        _ => @protocol.DEFAULT_HEALTH_RETRIES
+        _ => {
+          eprintln(
+            "[moond] error: invalid --health-retries value '\{args[i + 1]}'",
+          )
+          return 1
+        }
       }
       i = i + 2
     } else if arg == "--log-retain" && i + 1 < args.length() {
       log_retain = @string.parse_int(args[i + 1]) catch {
-        _ => @protocol.DEFAULT_LOG_RETAIN
+        _ => {
+          eprintln("[moond] error: invalid --log-retain value '\{args[i + 1]}'")
+          return 1
+        }
       }
       i = i + 2
     } else if arg == "--merge-logs" {
@@ -242,13 +307,18 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     } else if arg == "--time" {
       log_time = true
       i = i + 1
+    } else if cmd_parts.length() == 0 && arg.has_prefix("-") {
+      eprintln(
+        "[moond] error: unknown option '\{arg}' (use '--' before command arguments)",
+      )
+      return 1
     } else {
       cmd_parts.push(arg)
       i = i + 1
     }
   }
   if cmd_parts.length() == 0 {
-    println(
+    eprintln(
       "error: missing command. Usage: moond start [options] <cmd> [args...]",
     )
     return 1
@@ -275,7 +345,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
   }
   let port = @protocol.moond_port()
   if !ensure_daemon_running(exe_path, port) {
-    println("error: failed to start moond daemon on port \{port}")
+    eprintln("error: failed to start moond daemon on port \{port}")
     return 1
   }
   let req : @protocol.StartRequest = {
@@ -308,7 +378,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     println("[moond] \{msg}")
     0
   } else {
-    println("[moond] error: \{msg}")
+    eprintln("[moond] error: \{msg}")
     1
   }
 }

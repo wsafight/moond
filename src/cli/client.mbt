@@ -1,4 +1,11 @@
 ///|
+async fn eprintln(msg : String) -> Unit {
+  @stdio.stderr.write(@utf8.encode("\{msg}\n")) catch {
+    _ => println(msg)
+  }
+}
+
+///|
 async fn read_auth_headers() -> Map[@http.CaseInsensitiveString, String] {
   let headers : Map[@http.CaseInsensitiveString, String] = Map([])
   let token_path = @protocol.daemon_token_file(@protocol.moond_home())
@@ -104,13 +111,13 @@ async fn load_config_requests(
 ) -> Array[@protocol.StartRequest]? {
   let text = @fs.read_text(config_path) catch {
     e => {
-      println("[moond] error: failed to read '\{config_path}': \{e}")
+      eprintln("[moond] error: failed to read '\{config_path}': \{e}")
       return None
     }
   }
   let reqs = @protocol.parse_config_json(text, default_cwd, env_profile~) catch {
     e => {
-      println("[moond] error: invalid config '\{config_path}': \{e}")
+      eprintln("[moond] error: invalid config '\{config_path}': \{e}")
       return None
     }
   }
@@ -124,7 +131,7 @@ async fn load_config_requests(
     }
   }
   if filtered.length() == 0 {
-    println("[moond] error: app '\{only_name}' not found in '\{config_path}'")
+    eprintln("[moond] error: app '\{only_name}' not found in '\{config_path}'")
     return None
   }
   Some(filtered)

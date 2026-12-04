@@ -1,7 +1,4 @@
 ///|
-const VERSION : String = "0.1.0"
-
-///|
 fn print_help() -> Unit {
   println(
     (
@@ -100,7 +97,7 @@ pub async fn run() -> Unit {
     "startup" => cmd_startup(exe_path, rest)
     "kill" => cmd_kill()
     "version" | "--version" | "-v" => {
-      println("moond \{VERSION}")
+      println("moond \{@protocol.VERSION}")
       0
     }
     "help" | "--help" | "-h" => {
@@ -108,7 +105,7 @@ pub async fn run() -> Unit {
       0
     }
     _ => {
-      println("unknown command: \{subcmd}")
+      eprintln("unknown command: \{subcmd}")
       print_help()
       1
     }

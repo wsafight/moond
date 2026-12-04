@@ -1,4 +1,7 @@
 ///|
+pub const VERSION : String = "0.1.0"
+
+///|
 pub const DEFAULT_PORT : Int32 = 19876
 
 ///|
@@ -27,6 +30,12 @@ pub const DEFAULT_HEALTH_INTERVAL_MS : Int32 = 5000
 
 ///|
 pub const DEFAULT_HEALTH_RETRIES : Int32 = 3
+
+///|
+pub const DEFAULT_HEALTH_TIMEOUT_MS : Int32 = 3000
+
+///|
+pub const DEFAULT_WATCH_INTERVAL_MS : Int32 = 500
 
 ///|
 pub fn moond_home() -> String {
@@ -105,6 +114,49 @@ pub fn daemon_base_url(port : Int32) -> String {
 fn hex_nibble(v : Int32) -> Char {
   let digits = "0123456789abcdef"
   digits[v].to_int().unsafe_to_char()
+}
+
+///|
+/// Validate app name to prevent reserved names, path traversal, or selector ambiguity.
+/// Allowed characters: ASCII letters, digits, '.', '_', '-'. Cannot be "." or "..".
+pub fn validate_app_name(name : String) -> String? {
+  if name.length() == 0 {
+    return Some("app name cannot be empty")
+  }
+  if name == "all" {
+    return Some("app name 'all' is reserved")
+  }
+  if name == "." || name == ".." {
+    return Some("app name cannot be '.' or '..'")
+  }
+  for i = 0; i < name.length(); i = i + 1 {
+    let ch = name[i].to_int()
+    let ok = (ch >= 'a'.to_int() && ch <= 'z'.to_int()) ||
+      (ch >= 'A'.to_int() && ch <= 'Z'.to_int()) ||
+      (ch >= '0'.to_int() && ch <= '9'.to_int()) ||
+      ch == '-'.to_int() ||
+      ch == '_'.to_int() ||
+      ch == '.'.to_int()
+    if !ok {
+      return Some(
+        "invalid app name '\{name}': only ASCII letters, digits, '.', '_', '-' are allowed",
+      )
+    }
+  }
+  None
+}
+
+///|
+/// Constant-time string comparison to avoid timing leaks when checking bearer tokens.
+pub fn constant_time_eq(a : String, b : String) -> Bool {
+  let len_a = a.length()
+  let len_b = b.length()
+  let mut diff = len_a ^ len_b
+  let min_len = if len_a < len_b { len_a } else { len_b }
+  for i = 0; i < min_len; i = i + 1 {
+    diff = diff | (a[i].to_int() ^ b[i].to_int())
+  }
+  diff == 0
 }
 
 ///|

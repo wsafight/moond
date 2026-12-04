@@ -1,7 +1,7 @@
 ///|
 async fn cmd_reload(args : ArrayView[String]) -> Int32 {
   if args.length() < 1 {
-    println(
+    eprintln(
       "error: missing app name or config file. Usage: moond reload <name|config.json> [--only <name>] [--wait <ms>]",
     )
     return 1
@@ -12,7 +12,17 @@ async fn cmd_reload(args : ArrayView[String]) -> Int32 {
   let mut i = 1
   while i < args.length() {
     if (args[i] == "--wait" || args[i] == "--wait-ms") && i + 1 < args.length() {
-      wait_ms = @string.parse_int(args[i + 1]) catch { _ => 300 }
+      let parsed = @string.parse_int(args[i + 1]) catch {
+        _ => {
+          eprintln("[moond] error: invalid --wait value '\{args[i + 1]}'")
+          return 1
+        }
+      }
+      if parsed <= 0 {
+        eprintln("[moond] error: --wait must be a positive integer")
+        return 1
+      }
+      wait_ms = parsed
       i = i + 2
     } else if args[i] == "--only" && i + 1 < args.length() {
       only_name = args[i + 1]
@@ -23,7 +33,7 @@ async fn cmd_reload(args : ArrayView[String]) -> Int32 {
   }
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
-    println("[moond] error: daemon is not running")
+    eprintln("[moond] error: daemon is not running")
     return 1
   }
   if target.has_suffix(".json") {
@@ -39,7 +49,7 @@ async fn cmd_reload(args : ArrayView[String]) -> Int32 {
       if ok {
         println("[moond] \{msg}")
       } else {
-        println("[moond] error (\{item.name}): \{msg}")
+        eprintln("[moond] error (\{item.name}): \{msg}")
         failed = failed + 1
       }
     }
@@ -51,7 +61,7 @@ async fn cmd_reload(args : ArrayView[String]) -> Int32 {
     println("[moond] \{msg}")
     0
   } else {
-    println("[moond] error: \{msg}")
+    eprintln("[moond] error: \{msg}")
     1
   }
 }
@@ -59,18 +69,18 @@ async fn cmd_reload(args : ArrayView[String]) -> Int32 {
 ///|
 async fn cmd_scale(args : ArrayView[String]) -> Int32 {
   if args.length() < 2 {
-    println("error: missing arguments. Usage: moond scale <name> <instances>")
+    eprintln("error: missing arguments. Usage: moond scale <name> <instances>")
     return 1
   }
   let name = args[0]
   let instances = @string.parse_int(args[1]) catch { _ => -1 }
   if instances <= 0 {
-    println("error: instances must be a positive integer")
+    eprintln("error: instances must be a positive integer")
     return 1
   }
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
-    println("[moond] error: daemon is not running")
+    eprintln("[moond] error: daemon is not running")
     return 1
   }
   let req : @protocol.ScaleRequest = { name, instances, }
@@ -79,7 +89,7 @@ async fn cmd_scale(args : ArrayView[String]) -> Int32 {
     println("[moond] \{msg}")
     0
   } else {
-    println("[moond] error: \{msg}")
+    eprintln("[moond] error: \{msg}")
     1
   }
 }
@@ -91,7 +101,7 @@ async fn cmd_simple_name_action(
   args : ArrayView[String],
 ) -> Int32 {
   if args.length() < 1 {
-    println(
+    eprintln(
       "error: missing app name or config file. Usage: moond \{action} <name|config.json> [--only <name>]",
     )
     return 1
@@ -109,7 +119,7 @@ async fn cmd_simple_name_action(
   }
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
-    println("[moond] error: daemon is not running")
+    eprintln("[moond] error: daemon is not running")
     return 1
   }
   if target.has_suffix(".json") {
@@ -125,7 +135,7 @@ async fn cmd_simple_name_action(
       if ok {
         println("[moond] \{msg}")
       } else {
-        println("[moond] error (\{item.name}): \{msg}")
+        eprintln("[moond] error (\{item.name}): \{msg}")
         failed = failed + 1
       }
     }
@@ -137,7 +147,7 @@ async fn cmd_simple_name_action(
     println("[moond] \{msg}")
     0
   } else {
-    println("[moond] error: \{msg}")
+    eprintln("[moond] error: \{msg}")
     1
   }
 }
@@ -146,7 +156,7 @@ async fn cmd_simple_name_action(
 async fn cmd_flush(args : ArrayView[String]) -> Int32 {
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
-    println("[moond] error: daemon is not running")
+    eprintln("[moond] error: daemon is not running")
     return 1
   }
   let name = if args.length() > 0 { args[0] } else { "" }
@@ -156,7 +166,7 @@ async fn cmd_flush(args : ArrayView[String]) -> Int32 {
     println("[moond] \{msg}")
     0
   } else {
-    println("[moond] error: \{msg}")
+    eprintln("[moond] error: \{msg}")
     1
   }
 }
@@ -165,7 +175,7 @@ async fn cmd_flush(args : ArrayView[String]) -> Int32 {
 async fn cmd_save() -> Int32 {
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
-    println("[moond] error: daemon is not running")
+    eprintln("[moond] error: daemon is not running")
     return 1
   }
   let (ok, msg) = post_api(port, "/state/save", Json::null())
@@ -173,7 +183,7 @@ async fn cmd_save() -> Int32 {
     println("[moond] \{msg}")
     0
   } else {
-    println("[moond] error: \{msg}")
+    eprintln("[moond] error: \{msg}")
     1
   }
 }
@@ -182,7 +192,7 @@ async fn cmd_save() -> Int32 {
 async fn cmd_resurrect(exe_path : String) -> Int32 {
   let port = @protocol.moond_port()
   if !ensure_daemon_running(exe_path, port) {
-    println("[moond] error: failed to start moond daemon on port \{port}")
+    eprintln("[moond] error: failed to start moond daemon on port \{port}")
     return 1
   }
   let (ok, msg) = post_api(port, "/state/resurrect", Json::null())
@@ -190,7 +200,7 @@ async fn cmd_resurrect(exe_path : String) -> Int32 {
     println("[moond] \{msg}")
     0
   } else {
-    println("[moond] error: \{msg}")
+    eprintln("[moond] error: \{msg}")
     1
   }
 }
@@ -207,7 +217,7 @@ async fn cmd_kill() -> Int32 {
     println("[moond] \{msg}")
     0
   } else {
-    println("[moond] error: \{msg}")
+    eprintln("[moond] error: \{msg}")
     1
   }
 }

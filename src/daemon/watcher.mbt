@@ -118,7 +118,7 @@ async fn compute_watch_fingerprint(
 fn DaemonState::start_watch_loop(self : DaemonState) -> Unit {
   self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
     while !self.shutting_down {
-      @async.sleep(300)
+      @async.sleep(@protocol.DEFAULT_WATCH_INTERVAL_MS)
       if self.shutting_down {
         break
       }
@@ -147,23 +147,25 @@ fn DaemonState::start_watch_loop(self : DaemonState) -> Unit {
       }
       for pair in to_reload {
         let (name, delay_ms) = pair
-        if delay_ms > 0 {
-          @async.sleep(delay_ms)
-        }
-        if self.shutting_down {
-          break
-        }
-        match self.apps.get(name) {
-          Some(app) => {
-            app.watch_fingerprint = compute_watch_fingerprint(
-              app.cwd,
-              app.watch,
-              app.ignore_watch,
-            )
-            ignore(self.reload_app(name, 200))
+        self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
+          if delay_ms > 0 {
+            @async.sleep(delay_ms)
           }
-          None => ()
-        }
+          if self.shutting_down {
+            return
+          }
+          match self.apps.get(name) {
+            Some(app) => {
+              app.watch_fingerprint = compute_watch_fingerprint(
+                app.cwd,
+                app.watch,
+                app.ignore_watch,
+              )
+              ignore(self.reload_app(name, 200))
+            }
+            None => ()
+          }
+        })
       }
     }
   })

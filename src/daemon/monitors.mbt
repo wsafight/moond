@@ -1,9 +1,12 @@
 ///|
 async fn check_health_once(health_url : String, health_tcp : String) -> Bool {
+  let timeout_ms = @protocol.DEFAULT_HEALTH_TIMEOUT_MS
   if health_url.length() > 0 {
     let ok = try {
-      let (hdr, _) = @http.get(health_url)
-      hdr.code >= 200 && hdr.code < 400
+      @async.with_timeout(timeout_ms, async fn() {
+        let (hdr, _) = @http.get(health_url)
+        hdr.code >= 200 && hdr.code < 400
+      })
     } catch {
       _ => false
     }
@@ -11,10 +14,12 @@ async fn check_health_once(health_url : String, health_tcp : String) -> Bool {
   }
   if health_tcp.length() > 0 {
     let ok = try {
-      let addr = @socket.Addr::parse(health_tcp)
-      let conn = @socket.Tcp::connect(addr)
-      conn.close()
-      true
+      @async.with_timeout(timeout_ms, async fn() {
+        let addr = @socket.Addr::parse(health_tcp)
+        let conn = @socket.Tcp::connect(addr)
+        conn.close()
+        true
+      })
     } catch {
       _ => false
     }
@@ -59,12 +64,21 @@ fn DaemonState::start_metrics_and_guard_loop(self : DaemonState) -> Unit {
       }
       for pair in to_restart {
         let (app, inst) = pair
-        if inst.desired_running && !self.shutting_down {
-          let prev_restarts = inst.restarts
-          DaemonState::stop_instance(inst)
-          self.spawn_instance_loop(app, inst)
-          inst.restarts = prev_restarts + 1
-        }
+        self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
+          if self.shutting_down {
+            return
+          }
+          app.op_lock.acquire()
+          defer app.op_lock.release()
+          if inst.desired_running &&
+            inst.status == "online" &&
+            !self.shutting_down {
+            let prev_restarts = inst.restarts
+            DaemonState::stop_instance(inst)
+            self.spawn_instance_loop(app, inst)
+            inst.restarts = prev_restarts + 1
+          }
+        })
       }
     }
   })
@@ -132,7 +146,11 @@ fn DaemonState::start_health_check_loop(self : DaemonState) -> Unit {
       }
       for name in to_reload {
         if !self.shutting_down {
-          ignore(self.reload_app(name, 300))
+          self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
+            if !self.shutting_down {
+              ignore(self.reload_app(name, 300))
+            }
+          })
         }
       }
     }
@@ -147,12 +165,13 @@ fn DaemonState::start_cron_loop(self : DaemonState) -> Unit {
       if self.shutting_down {
         break
       }
-      let year = @sys.local_time_part(0).to_int64()
-      let month = @sys.local_time_part(1)
-      let dom = @sys.local_time_part(2)
-      let hour = @sys.local_time_part(3)
-      let minute = @sys.local_time_part(4)
-      let dow = @sys.local_time_part(6)
+      let now_local = @sys.local_time()
+      let year = now_local.year.to_int64()
+      let month = now_local.month
+      let dom = now_local.day
+      let hour = now_local.hour
+      let minute = now_local.minute
+      let dow = now_local.dow
       let minute_key = (
           ((year * 100L + month.to_int64()) * 100L + dom.to_int64()) * 100L +
           hour.to_int64()
@@ -188,7 +207,11 @@ fn DaemonState::start_cron_loop(self : DaemonState) -> Unit {
       }
       for name in to_reload {
         if !self.shutting_down {
-          ignore(self.reload_app(name, 300))
+          self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
+            if !self.shutting_down {
+              ignore(self.reload_app(name, 300))
+            }
+          })
         }
       }
     }

@@ -44,6 +44,7 @@ priv struct ManagedApp {
   mut log_retain : Int32
   mut merge_logs : Bool
   mut log_time : Bool
+  op_lock : @async.Semaphore
   instances : Array[ManagedInstance]
 }
 

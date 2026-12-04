@@ -58,3 +58,12 @@ test "format_cpu_pct formats tenths of percent" {
   assert_eq(format_cpu_pct(125, "online"), "12.5%")
   assert_eq(format_cpu_pct(125, "stopped"), "-")
 }
+
+///|
+test "xml_escape escapes special XML characters" {
+  assert_eq(
+    xml_escape("/path/a&b/<c>\"'"),
+    "/path/a&amp;b/&lt;c&gt;&quot;&apos;",
+  )
+  assert_eq(xml_escape("/usr/local/bin/moond"), "/usr/local/bin/moond")
+}

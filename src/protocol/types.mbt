@@ -54,6 +54,13 @@ pub(all) struct ReloadRequest {
 
 ///|
 #derive(ToJson, FromJson)
+pub(all) struct ApplyRequest {
+  app : StartRequest
+  wait_ms : Int32
+}
+
+///|
+#derive(ToJson, FromJson)
 pub(all) struct InstanceInfo {
   id : Int32
   pid : Int32
@@ -152,4 +159,22 @@ pub fn parse_reload_request(raw : Bytes) -> ReloadRequest raise {
   let text = @utf8.decode(raw)
   let json = @json.parse(text)
   @json.from_json(json)
+}
+
+///|
+/// Parse ApplyRequest, also accepting legacy raw StartRequest JSON with default wait_ms=300.
+pub fn parse_apply_request(raw : Bytes) -> ApplyRequest raise {
+  let text = @utf8.decode(raw)
+  let json = @json.parse(text)
+  match json {
+    Object(obj) =>
+      match obj.get("app") {
+        Some(_) => @json.from_json(json)
+        None => {
+          let app : StartRequest = @json.from_json(json)
+          { app, wait_ms: 300 }
+        }
+      }
+    _ => @json.from_json(json)
+  }
 }

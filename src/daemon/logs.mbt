@@ -168,18 +168,40 @@ fn DaemonState::start_log_rotation_loop(self : DaemonState) -> Unit {
         if app.max_log_bytes <= 0L {
           continue
         }
-        for inst in app.instances {
-          if inst.status == "online" {
+        if app.merge_logs {
+          let mut has_online = false
+          for inst in app.instances {
+            if inst.status == "online" {
+              has_online = true
+              break
+            }
+          }
+          if has_online && app.instances.length() > 0 {
             copytruncate_log_if_needed(
-              inst.out_log,
+              app.instances[0].out_log,
               app.max_log_bytes,
               app.log_retain,
             )
             copytruncate_log_if_needed(
-              inst.err_log,
+              app.instances[0].err_log,
               app.max_log_bytes,
               app.log_retain,
             )
+          }
+        } else {
+          for inst in app.instances {
+            if inst.status == "online" {
+              copytruncate_log_if_needed(
+                inst.out_log,
+                app.max_log_bytes,
+                app.log_retain,
+              )
+              copytruncate_log_if_needed(
+                inst.err_log,
+                app.max_log_bytes,
+                app.log_retain,
+              )
+            }
           }
         }
       }
