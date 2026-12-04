@@ -322,6 +322,269 @@ test "constant_time_eq compares strings accurately" {
 }
 
 ///|
+test "parse_start_request rejects json missing required fields" {
+  let incomplete = @utf8.encode("{\"name\":\"api\"}")
+  let failed = try {
+    ignore(@protocol.parse_start_request(incomplete))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(failed)
+  // Valid minimal serialization of a full struct parses fine
+  let req = @protocol.parse_config_json("[{\"cmd\":\"/bin/true\"}]", ".")[0]
+  let encoded = @utf8.encode(@json.ToJson::to_json(req).stringify())
+  let decoded = @protocol.parse_start_request(encoded)
+  assert_eq(decoded.cmd, "/bin/true")
+}
+
+///|
+test "parse_memory_bytes handles whitespace, B suffix, and malformed input" {
+  assert_eq(@protocol.parse_memory_bytes(" 512M "), Some(512L * 1024L * 1024L))
+  assert_eq(@protocol.parse_memory_bytes("512 M"), Some(512L * 1024L * 1024L))
+  assert_eq(@protocol.parse_memory_bytes("1024B"), Some(1024L))
+  assert_eq(@protocol.parse_memory_bytes("100b"), Some(100L))
+  assert_eq(@protocol.parse_memory_bytes("3g"), Some(3L * 1024L * 1024L * 1024L))
+  assert_eq(@protocol.parse_memory_bytes("1k"), Some(1024L))
+  assert_eq(@protocol.parse_memory_bytes(""), None)
+  assert_eq(@protocol.parse_memory_bytes("   "), None)
+  assert_eq(@protocol.parse_memory_bytes("M"), None)
+  assert_eq(@protocol.parse_memory_bytes("1.5G"), None)
+  assert_eq(@protocol.parse_memory_bytes("10MBextra"), None)
+  assert_eq(@protocol.parse_memory_bytes("-1"), None)
+  assert_eq(@protocol.parse_memory_bytes("0"), None)
+}
+
+///|
+test "parse_target rejects empty id, empty name, and negative id" {
+  assert_eq(@protocol.parse_target("api:"), ("api:", None))
+  assert_eq(@protocol.parse_target(":0"), (":0", None))
+  assert_eq(@protocol.parse_target("api:-1"), ("api:-1", None))
+  assert_eq(@protocol.parse_target("api:007"), ("api", Some(7)))
+  assert_eq(@protocol.parse_target(""), ("", None))
+  assert_eq(@protocol.parse_target("api:1x"), ("api:1x", None))
+}
+
+///|
+test "cron_matches handles lists, stepped ranges, and malformed fields" {
+  assert_true(@protocol.cron_matches("0,30 9-17 * * 1-5", 30, 10, 15, 6, 3))
+  assert_false(@protocol.cron_matches("0,30 9-17 * * 1-5", 15, 10, 15, 6, 3))
+  assert_false(@protocol.cron_matches("0,30 9-17 * * 1-5", 30, 8, 15, 6, 3))
+  // Step within an explicit range
+  assert_true(@protocol.cron_matches("0-30/10 * * * *", 20, 0, 1, 1, 0))
+  assert_false(@protocol.cron_matches("0-30/10 * * * *", 25, 0, 1, 1, 0))
+  // Zero or negative step never matches
+  assert_false(@protocol.cron_matches("*/0 * * * *", 0, 0, 1, 1, 0))
+  // Extra whitespace between fields is tolerated
+  assert_true(@protocol.cron_matches("  *   *  * * *  ", 5, 5, 5, 5, 5))
+  // Wrong field counts are rejected
+  assert_false(@protocol.cron_matches("* * * * * *", 0, 0, 1, 1, 0))
+  assert_false(@protocol.cron_matches("", 0, 0, 1, 1, 0))
+  // Non-numeric exact values never match
+  assert_false(@protocol.cron_matches("a * * * *", 0, 0, 1, 1, 0))
+  // Exact single-value fields
+  assert_true(@protocol.cron_matches("5 * * * *", 5, 0, 1, 1, 0))
+  assert_false(@protocol.cron_matches("5 * * * *", 6, 0, 1, 1, 0))
+  // dow=5 does not match Sunday fallback
+  assert_false(@protocol.cron_matches("0 3 * * 5", 0, 3, 1, 1, 0))
+}
+
+///|
+test "validate_app_name accepts boundary charset and rejects unicode/space" {
+  assert_eq(@protocol.validate_app_name("a"), None)
+  assert_eq(@protocol.validate_app_name("A-Z_a-z.0-9"), None)
+  assert_true(@protocol.validate_app_name("my app") is Some(_))
+  assert_true(@protocol.validate_app_name("应用") is Some(_))
+  assert_true(@protocol.validate_app_name("tab\tname") is Some(_))
+  assert_true(@protocol.validate_app_name("new\nline") is Some(_))
+}
+
+///|
+test "generate_token produces hex-only lowercase characters" {
+  let t = @protocol.generate_token()
+  assert_eq(t.length(), 48)
+  for i = 0; i < t.length(); i = i + 1 {
+    let ch = t[i].to_int()
+    let is_hex = (ch >= '0'.to_int() && ch <= '9'.to_int()) ||
+      (ch >= 'a'.to_int() && ch <= 'f'.to_int())
+    assert_true(is_hex)
+  }
+}
+
+///|
+test "socket and merged log path helpers build expected paths" {
+  assert_eq(@protocol.socket_file("/h"), "/h/moond.sock")
+  assert_eq(@protocol.merged_out_log_path("/h", "api"), "/h/logs/api.out.log")
+  assert_eq(@protocol.merged_err_log_path("/h", "api"), "/h/logs/api.err.log")
+}
+
+///|
+test "parse_ready_request round-trips and rejects missing fields" {
+  let req : @protocol.ReadyRequest = { name: "api", id: 2 }
+  let decoded = @protocol.parse_ready_request(
+    @utf8.encode(@json.ToJson::to_json(req).stringify()),
+  )
+  assert_eq(decoded.name, "api")
+  assert_eq(decoded.id, 2)
+  let failed = try {
+    ignore(@protocol.parse_ready_request(@utf8.encode("{\"name\":\"a\"}")))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(failed)
+}
+
+///|
+test "parse_config_json parses memory strings, numbers, and fallback keys" {
+  let cfg =
+    #|{
+    #|  "apps": [
+    #|    { "name": "strmem", "cmd": "/bin/true", "max_memory_restart": "512M" },
+    #|    { "name": "nummem", "cmd": "/bin/true", "max_memory_restart": 268435456 },
+    #|    { "name": "fallback", "cmd": "/bin/true", "max_memory_bytes": "1G" },
+    #|    { "name": "zero", "cmd": "/bin/true", "max_memory_restart": 0, "max_memory_bytes": 1024 }
+    #|  ]
+    #|}
+  let reqs = @protocol.parse_config_json(cfg, ".")
+  assert_eq(reqs[0].max_memory_bytes, 512L * 1024L * 1024L)
+  assert_eq(reqs[1].max_memory_bytes, 268435456L)
+  assert_eq(reqs[2].max_memory_bytes, 1024L * 1024L * 1024L)
+  // Zero/invalid max_memory_restart falls back to max_memory_bytes
+  assert_eq(reqs[3].max_memory_bytes, 1024L)
+}
+
+///|
+test "parse_config_json parses proxy, health, log, and alert fields" {
+  let cfg =
+    #|{
+    #|  "apps": [
+    #|    {
+    #|      "name": "full",
+    #|      "cmd": "/bin/true",
+    #|      "cron_restart": "0 4 * * *",
+    #|      "health_url": "http://127.0.0.1/health",
+    #|      "health_tcp": "127.0.0.1:9000",
+    #|      "health_interval_ms": 2000,
+    #|      "health_retries": 5,
+    #|      "log_retain": 7,
+    #|      "merge_logs": true,
+    #|      "time": true,
+    #|      "log_compress": true,
+    #|      "proxy_port": 8080,
+    #|      "proxy_base_port": 18080,
+    #|      "proxy_max_conns": 512,
+    #|      "proxy_idle_ms": 30000,
+    #|      "drain_timeout_ms": 8000,
+    #|      "wait_ready": true,
+    #|      "webhook_url": "http://hook",
+    #|      "alert_cmd": "echo hi",
+    #|      "kill_timeout_ms": 4500
+    #|    }
+    #|  ]
+    #|}
+  let req = @protocol.parse_config_json(cfg, ".")[0]
+  assert_eq(req.cron_restart, "0 4 * * *")
+  assert_eq(req.health_url, "http://127.0.0.1/health")
+  assert_eq(req.health_tcp, "127.0.0.1:9000")
+  assert_eq(req.health_interval_ms, 2000)
+  assert_eq(req.health_retries, 5)
+  assert_eq(req.log_retain, 7)
+  assert_true(req.merge_logs)
+  assert_true(req.log_time)
+  assert_true(req.log_compress)
+  assert_eq(req.proxy_port, 8080)
+  assert_eq(req.proxy_base_port, 18080)
+  assert_eq(req.proxy_max_conns, 512)
+  assert_eq(req.proxy_idle_ms, 30000)
+  assert_eq(req.drain_timeout_ms, 8000)
+  assert_true(req.wait_ready)
+  assert_eq(req.webhook_url, "http://hook")
+  assert_eq(req.alert_cmd, "echo hi")
+  assert_eq(req.kill_timeout_ms, 4500)
+}
+
+///|
+test "parse_config_json ignores non-matching env_profile overrides" {
+  let cfg =
+    #|{
+    #|  "apps": [
+    #|    {
+    #|      "name": "a",
+    #|      "cmd": "/bin/true",
+    #|      "env": { "MODE": "dev" },
+    #|      "env_production": { "MODE": "prod" }
+    #|    }
+    #|  ]
+    #|}
+  let no_profile = @protocol.parse_config_json(cfg, ".")
+  assert_eq(no_profile[0].env.get("MODE"), Some("dev"))
+  let other_profile = @protocol.parse_config_json(cfg, ".", env_profile="staging")
+  assert_eq(other_profile[0].env.get("MODE"), Some("dev"))
+}
+
+///|
+test "parse_config_json defaults optional sections to empty values" {
+  let cfg =
+    #|[{"name": "bare", "cmd": "/bin/true"}]
+  let req = @protocol.parse_config_json(cfg, ".")[0]
+  assert_eq(req.args.length(), 0)
+  assert_eq(req.watch.length(), 0)
+  assert_eq(req.ignore_watch.length(), 0)
+  assert_eq(req.cron_restart, "")
+  assert_eq(req.health_url, "")
+  assert_eq(req.max_memory_bytes, 0L)
+  assert_eq(req.proxy_port, 0)
+  assert_false(req.merge_logs)
+  assert_false(req.wait_ready)
+  assert_false(req.log_compress)
+  assert_eq(req.kill_timeout_ms, @protocol.DEFAULT_KILL_TIMEOUT_MS)
+  assert_eq(req.log_retain, @protocol.DEFAULT_LOG_RETAIN)
+  assert_eq(req.proxy_idle_ms, @protocol.DEFAULT_PROXY_IDLE_MS)
+  assert_eq(req.drain_timeout_ms, @protocol.DEFAULT_DRAIN_TIMEOUT_MS)
+}
+
+///|
+test "app info and api response structs round-trip through JSON" {
+  let inst : @protocol.InstanceInfo = {
+    id: 1,
+    pid: 4321,
+    status: "online",
+    restarts: 3,
+    started_at: 1_700_000_000_000L,
+    exit_code: 0,
+    rss_bytes: 2048L,
+    cpu_ms: 1500L,
+    cpu_tenths: 25,
+    health_status: "healthy",
+    active_conns: 4,
+    ready: true,
+    out_log: "/x.out",
+    err_log: "/x.err",
+  }
+  let json = @json.ToJson::to_json(inst)
+  let decoded : @protocol.InstanceInfo = @json.from_json(json)
+  assert_eq(decoded.id, 1)
+  assert_eq(decoded.pid, 4321)
+  assert_eq(decoded.status, "online")
+  assert_eq(decoded.restarts, 3)
+  assert_eq(decoded.started_at, 1_700_000_000_000L)
+  assert_eq(decoded.rss_bytes, 2048L)
+  assert_eq(decoded.cpu_tenths, 25)
+  assert_eq(decoded.health_status, "healthy")
+  assert_eq(decoded.active_conns, 4)
+  assert_true(decoded.ready)
+  assert_eq(decoded.out_log, "/x.out")
+
+  let api : @protocol.ApiResponse = { ok: true, message: "done" }
+  let decoded_api : @protocol.ApiResponse = @json.from_json(
+    @json.ToJson::to_json(api),
+  )
+  assert_true(decoded_api.ok)
+  assert_eq(decoded_api.message, "done")
+}
+
+///|
 test "parse_apply_request accepts both wrapped ApplyRequest and legacy StartRequest" {
   let base_cfg =
     #|[{"name": "svc", "cmd": "/bin/true"}]

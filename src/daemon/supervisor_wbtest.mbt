@@ -280,3 +280,619 @@ test "format_prometheus_metrics renders standard metrics text" {
   assert_true(text.contains("moond_instance_cpu_percent{app=\"api\",id=\"0\"} 1.5"))
   assert_true(text.contains("moond_instance_active_connections{app=\"api\",id=\"0\"} 3"))
 }
+
+///|
+test "format_prometheus_metrics maps health and offline states" {
+  let healthy = make_test_inst(0)
+  healthy.status = "online"
+  healthy.health_status = "healthy"
+  let unhealthy = make_test_inst(1)
+  unhealthy.status = "online"
+  unhealthy.health_status = "unhealthy"
+  let nohealth = make_test_inst(2)
+  nohealth.status = "stopped"
+  let app = make_test_app("svc", Map([]), [healthy, unhealthy, nohealth])
+  let text = format_prometheus_metrics([app.to_info()])
+  assert_true(text.contains("moond_instance_health{app=\"svc\",id=\"0\"} 1"))
+  assert_true(text.contains("moond_instance_health{app=\"svc\",id=\"1\"} 0"))
+  assert_true(text.contains("moond_instance_health{app=\"svc\",id=\"2\"} -1"))
+  assert_true(text.contains("moond_instance_up{app=\"svc\",id=\"2\"} 0"))
+  // Empty app list still emits header metrics
+  let empty_text = format_prometheus_metrics([])
+  assert_true(empty_text.contains("moond_apps_total 0"))
+  assert_false(empty_text.contains("moond_instance_up{"))
+}
+
+///|
+test "prom_escape escapes backslash, quote, and newline" {
+  assert_eq(prom_escape("plain"), "plain")
+  assert_eq(prom_escape("a\\b"), "a\\\\b")
+  assert_eq(prom_escape("say \"hi\""), "say \\\"hi\\\"")
+  assert_eq(prom_escape("line1\nline2"), "line1\\nline2")
+  assert_eq(prom_escape(""), "")
+}
+
+///|
+test "fnv1a hashing is deterministic and input-sensitive" {
+  let h1 = fnv1a_update_str(FNV_OFFSET_BASIS, "same-input")
+  let h2 = fnv1a_update_str(FNV_OFFSET_BASIS, "same-input")
+  let h3 = fnv1a_update_str(FNV_OFFSET_BASIS, "same-inpuT")
+  assert_eq(h1, h2)
+  assert_true(h1 != h3)
+  let u1 = fnv1a_update_u64(FNV_OFFSET_BASIS, 42UL)
+  let u2 = fnv1a_update_u64(FNV_OFFSET_BASIS, 43UL)
+  assert_true(u1 != u2)
+  // A zero byte pattern still produces a non-zero hash
+  assert_true(fnv1a_update_u64(FNV_OFFSET_BASIS, 0UL) != FNV_OFFSET_BASIS)
+}
+
+///|
+test "ManagedInstance::to_info zeroes metrics for non-online instances" {
+  let inst = make_test_inst(3)
+  inst.status = "stopped"
+  inst.cpu_tenths = 42
+  let info = inst.to_info()
+  assert_eq(info.cpu_tenths, 0)
+  assert_eq(info.rss_bytes, 0L)
+  assert_eq(info.cpu_ms, 0L)
+  assert_eq(info.id, 3)
+  assert_eq(info.out_log, "a.out")
+  assert_eq(info.err_log, "a.err")
+  // Online instances with pid=0 (not yet spawned) also report zero usage
+  let online = make_test_inst(0)
+  online.status = "online"
+  let online_info = online.to_info()
+  assert_eq(online_info.rss_bytes, 0L)
+  assert_eq(online_info.cpu_ms, 0L)
+}
+
+///|
+test "ManagedApp::to_info copies config and instance list" {
+  let inst = make_test_inst(0)
+  let app = make_test_app("demo", Map([]), [inst])
+  app.watch = ["src"]
+  app.cron_restart = "0 0 * * *"
+  let info = app.to_info()
+  assert_eq(info.name, "demo")
+  assert_eq(info.instances.length(), 1)
+  assert_eq(info.watch.length(), 1)
+  assert_eq(info.cron_restart, "0 0 * * *")
+  assert_eq(info.max_restarts, 5)
+}
+
+///|
+async test "compute_watch_fingerprint tracks filesystem state changes" {
+  let dir = "_build/fptest-\{@sys.getpid()}"
+  @fs.mkdir(dir, recursive=true, allow_existing=true)
+  let file = "\{dir}/watched.txt"
+  @fs.write_text(file, "v1-content", create_mode=@fs.CreateOrTruncate)
+  let fp1 = compute_watch_fingerprint(".", [dir], [])
+  let fp1_again = compute_watch_fingerprint(".", [dir], [])
+  assert_eq(fp1, fp1_again)
+  // Size-changing write must alter the fingerprint
+  @fs.write_text(file, "v2-content-longer", create_mode=@fs.CreateOrTruncate)
+  let fp2 = compute_watch_fingerprint(".", [dir], [])
+  assert_true(fp1 != fp2)
+  // Nonexistent paths produce a stable non-zero fingerprint
+  let missing1 = compute_watch_fingerprint(".", ["\{dir}/nope"], [])
+  let missing2 = compute_watch_fingerprint(".", ["\{dir}/nope"], [])
+  assert_eq(missing1, missing2)
+  assert_true(missing1 != 0UL)
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}
+
+///|
+async test "compute_watch_fingerprint respects ignore patterns" {
+  let dir = "_build/fpign-\{@sys.getpid()}"
+  @fs.mkdir(dir, recursive=true, allow_existing=true)
+  @fs.write_text("\{dir}/keep.txt", "a", create_mode=@fs.CreateOrTruncate)
+  @fs.write_text("\{dir}/skip.log", "x", create_mode=@fs.CreateOrTruncate)
+  let fp_before = compute_watch_fingerprint(".", [dir], [".log"])
+  // Changing the ignored file must not affect the fingerprint
+  @fs.write_text("\{dir}/skip.log", "xxxxxxx", create_mode=@fs.CreateOrTruncate)
+  let fp_after = compute_watch_fingerprint(".", [dir], [".log"])
+  assert_eq(fp_before, fp_after)
+  // Without the ignore pattern the same change is visible
+  let fp_all1 = compute_watch_fingerprint(".", [dir], [])
+  @fs.write_text("\{dir}/skip.log", "yyyyyyyyyyyyy", create_mode=@fs.CreateOrTruncate)
+  let fp_all2 = compute_watch_fingerprint(".", [dir], [])
+  assert_true(fp_all1 != fp_all2)
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}
+
+///|
+async test "check_health_once passes with no probe and fails on dead endpoints" {
+  assert_true(check_health_once("", ""))
+  // TCP connect to a port nobody listens on must fail
+  assert_false(check_health_once("", "127.0.0.1:1"))
+  // HTTP GET to an unroutable endpoint must fail fast instead of hanging
+  assert_false(check_health_once("http://127.0.0.1:1/health", ""))
+  // URL probe takes precedence over tcp probe
+  assert_false(check_health_once("http://127.0.0.1:1/health", "127.0.0.1:1"))
+}
+
+///|
+async test "check_health_once tcp probe succeeds on a listening socket" {
+  let port = 24391
+  let addr = @socket.Addr::parse("127.0.0.1:\{port}")
+  let server = @socket.TcpServer::TcpServer(addr, reuse_addr=true)
+  defer server.close()
+  let ok = check_health_once("", "127.0.0.1:\{port}")
+  assert_true(ok)
+}
+
+///|
+fn make_test_state(home : String, group : @async.TaskGroup) -> DaemonState {
+  { home, port: 0, token: "t", apps: Map([]), shutting_down: false, group }
+}
+
+///|
+fn make_sleep_req(
+  name : String,
+  secs : String,
+  instances : Int32,
+) -> @protocol.StartRequest {
+  {
+    name,
+    cmd: "/bin/sleep",
+    args: [secs],
+    cwd: ".",
+    env: Map([]),
+    instances,
+    max_restarts: 2,
+    restart_delay_ms: 50,
+    min_uptime_ms: 1000L,
+    max_log_bytes: 1024L,
+    watch: [],
+    ignore_watch: [],
+    watch_delay_ms: 100,
+    kill_timeout_ms: 500,
+    max_memory_bytes: 0L,
+    cron_restart: "",
+    health_url: "",
+    health_tcp: "",
+    health_interval_ms: 5000,
+    health_retries: 3,
+    log_retain: 2,
+    merge_logs: false,
+    log_time: false,
+    log_compress: false,
+    proxy_port: 0,
+    proxy_base_port: 0,
+    proxy_max_conns: 0,
+    proxy_idle_ms: 60_000,
+    drain_timeout_ms: 1000,
+    wait_ready: false,
+    webhook_url: "",
+    alert_cmd: "",
+  }
+}
+
+///|
+async test "mark_instance_ready updates instance flags and validates input" {
+  @async.with_task_group((group) => {
+    let state = make_test_state("/tmp/moond-mr", group)
+    let inst0 = make_test_inst(0)
+    inst0.health_status = "starting"
+    let app = make_test_app("web", Map([]), [inst0])
+    state.apps["web"] = app
+    let (ok, msg) = state.mark_instance_ready("web", 0)
+    assert_true(ok)
+    assert_true(msg.contains("ready"))
+    assert_true(app.instances[0].ready)
+    assert_eq(app.instances[0].health_status, "healthy")
+    // Unknown app and out-of-range ids are rejected
+    let (ok_missing, _) = state.mark_instance_ready("ghost", 0)
+    assert_false(ok_missing)
+    let (ok_range, _) = state.mark_instance_ready("web", 5)
+    assert_false(ok_range)
+    let (ok_neg, _) = state.mark_instance_ready("web", -1)
+    assert_false(ok_neg)
+    // An explicitly unhealthy instance keeps its status
+    inst0.ready = false
+    inst0.health_status = "unhealthy"
+    ignore(state.mark_instance_ready("web", 0))
+    assert_eq(app.instances[0].health_status, "unhealthy")
+  })
+}
+
+///|
+async test "flush_logs truncates instance logs and reports missing apps" {
+  @async.with_task_group(async fn(group) {
+    let dir = "_build/flushtest-\{@sys.getpid()}"
+    @fs.mkdir(dir, recursive=true, allow_existing=true)
+    let state = make_test_state(dir, group)
+    let inst = make_test_inst(0)
+    inst.out_log = "\{dir}/out.log"
+    inst.err_log = "\{dir}/err.log"
+    let app = make_test_app("svc", Map([]), [inst])
+    state.apps["svc"] = app
+    @fs.write_text(inst.out_log, "noise", create_mode=@fs.CreateOrTruncate)
+    @fs.write_text(inst.err_log, "noise", create_mode=@fs.CreateOrTruncate)
+    let (ok, _) = state.flush_logs("svc")
+    assert_true(ok)
+    assert_eq(@fs.file_size(inst.out_log), 0L)
+    assert_eq(@fs.file_size(inst.err_log), 0L)
+    let (ok_missing, _) = state.flush_logs("ghost")
+    assert_false(ok_missing)
+    // Flushing all apps succeeds even with no name filter
+    @fs.write_text(inst.out_log, "noise", create_mode=@fs.CreateOrTruncate)
+    let (ok_all, _) = state.flush_logs("all")
+    assert_true(ok_all)
+    assert_eq(@fs.file_size(inst.out_log), 0L)
+    @fs.remove(dir, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+async test "rotate_log_if_needed renames oversized logs and keeps small ones" {
+  @async.with_task_group(async fn(group) {
+    let dir = "_build/rottest-\{@sys.getpid()}"
+    @fs.mkdir(dir, recursive=true, allow_existing=true)
+    let state = make_test_state(dir, group)
+    let small = "\{dir}/small.log"
+    @fs.write_text(small, "abc", create_mode=@fs.CreateOrTruncate)
+    state.rotate_log_if_needed(small, 1000L, 3, false)
+    assert_true(@fs.exists(small) catch { _ => false })
+    assert_false(@fs.exists("\{small}.1") catch { _ => true })
+    // Oversized log rotates into .1, second rotation shifts .1 -> .2
+    let big = "\{dir}/big.log"
+    @fs.write_text(big, "0123456789", create_mode=@fs.CreateOrTruncate)
+    state.rotate_log_if_needed(big, 5L, 3, false)
+    assert_true(@fs.exists("\{big}.1") catch { _ => false })
+    assert_false(@fs.exists(big) catch { _ => true })
+    @fs.write_text(big, "0123456789", create_mode=@fs.CreateOrTruncate)
+    state.rotate_log_if_needed(big, 5L, 3, false)
+    assert_true(@fs.exists("\{big}.2") catch { _ => false })
+    assert_true(@fs.exists("\{big}.1") catch { _ => false })
+    // max_bytes <= 0 disables rotation entirely
+    @fs.write_text(big, "0123456789", create_mode=@fs.CreateOrTruncate)
+    state.rotate_log_if_needed(big, 0L, 3, false)
+    assert_true(@fs.exists(big) catch { _ => false })
+    // Missing files are silently ignored
+    state.rotate_log_if_needed("\{dir}/missing.log", 5L, 3, false)
+    @fs.remove(dir, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+async test "stream_copy_file copies content and fails on missing source" {
+  let dir = "_build/copytest-\{@sys.getpid()}"
+  @fs.mkdir(dir, recursive=true, allow_existing=true)
+  let src = "\{dir}/src.log"
+  let dst = "\{dir}/dst.log"
+  @fs.write_text(src, "log-payload-123", create_mode=@fs.CreateOrTruncate)
+  let ok = stream_copy_file(src, dst)
+  assert_true(ok)
+  assert_eq(@fs.read_text(dst), "log-payload-123")
+  let bad = stream_copy_file("\{dir}/missing.log", "\{dir}/out2.log")
+  assert_false(bad)
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}
+
+///|
+async test "save_state and resurrect_state round-trip running apps" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/statert-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    // No state file yet: resurrect reports failure
+    let (ok_none, _) = state.resurrect_state()
+    assert_false(ok_none)
+    // Save an empty app list, then resurrect reports success with zero apps
+    let (ok_save0, _) = state.save_state()
+    assert_true(ok_save0)
+    let (ok_res0, _) = state.resurrect_state()
+    assert_true(ok_res0)
+    // Start a real app, save, delete it in-memory, resurrect restores it
+    let req = make_sleep_req("rtapp", "30", 1)
+    let (ok_start, _) = state.start_app(req)
+    assert_true(ok_start)
+    let (ok_save, _) = state.save_state()
+    assert_true(ok_save)
+    let (ok_del, _) = state.delete_app("rtapp")
+    assert_true(ok_del)
+    assert_eq(state.apps.length(), 0)
+    let (ok_res, _) = state.resurrect_state()
+    assert_true(ok_res)
+    assert_true(state.apps.get("rtapp") is Some(_))
+    // Resurrecting again skips already-running apps without failing
+    let (ok_res2, _) = state.resurrect_state()
+    assert_true(ok_res2)
+    state.shutting_down = true
+    for _, app in state.apps {
+      DaemonState::stop_instances_concurrent(app.instances)
+    }
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+async test "start_app spawns processes and lifecycle operations manage them" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/lifetest-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    let req = make_sleep_req("lcapp", "30", 2)
+    let (ok_start, msg) = state.start_app(req)
+    assert_true(ok_start)
+    assert_true(msg.contains("lcapp"))
+    // Duplicate start is rejected
+    let (ok_dup, _) = state.start_app(req)
+    assert_false(ok_dup)
+    let apps = state.list_apps()
+    assert_eq(apps.length(), 1)
+    assert_eq(apps[0].instances.length(), 2)
+    // Wait until both instances are actually spawned
+    let mut online_count = 0
+    for _i = 0; _i < 50; _i = _i + 1 {
+      match state.apps.get("lcapp") {
+        Some(app) => {
+          online_count = 0
+          for inst in app.instances {
+            if inst.status == "online" && inst.pid > 0 {
+              online_count = online_count + 1
+            }
+          }
+          if online_count == 2 {
+            break
+          }
+        }
+        None => break
+      }
+      @async.sleep(100)
+    }
+    assert_eq(online_count, 2)
+    // Scaling up adds instances, scaling down removes them
+    let (ok_up, _) = state.scale_app("lcapp", 3)
+    assert_true(ok_up)
+    assert_eq(state.apps.get("lcapp").unwrap().instances.length(), 3)
+    let (ok_same, _) = state.scale_app("lcapp", 3)
+    assert_true(ok_same)
+    let (ok_down, _) = state.scale_app("lcapp", 1)
+    assert_true(ok_down)
+    assert_eq(state.apps.get("lcapp").unwrap().instances.length(), 1)
+    let (ok_zero, _) = state.scale_app("lcapp", 0)
+    assert_false(ok_zero)
+    // Stopping an out-of-range instance id is rejected
+    let (ok_bad_id, _) = state.stop_app("lcapp:9")
+    assert_false(ok_bad_id)
+    // Stopping a valid instance id works
+    let (ok_one, _) = state.stop_app("lcapp:0")
+    assert_true(ok_one)
+    assert_eq(state.apps.get("lcapp").unwrap().instances[0].status, "stopped")
+    // Restarting the whole app brings instances back online
+    let (ok_restart, _) = state.restart_app("lcapp")
+    assert_true(ok_restart)
+    let mut back_online = false
+    for _i = 0; _i < 50; _i = _i + 1 {
+      match state.apps.get("lcapp") {
+        Some(app) =>
+          if app.instances[0].status == "online" && app.instances[0].pid > 0 {
+            back_online = true
+            break
+          }
+        None => break
+      }
+      @async.sleep(100)
+    }
+    assert_true(back_online)
+    // Delete removes the app from the registry
+    let (ok_del, _) = state.delete_app("lcapp")
+    assert_true(ok_del)
+    assert_true(state.apps.get("lcapp") is None)
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+async test "apply_app creates missing apps and reloads existing ones" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/applytest-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    let req = make_sleep_req("apapp", "30", 1)
+    // Apply on a fresh daemon behaves like start
+    let (ok_create, _) = state.apply_app(req, 100)
+    assert_true(ok_create)
+    assert_true(state.apps.get("apapp") is Some(_))
+    // Apply with an empty command is rejected for existing apps
+    let bad_req : @protocol.StartRequest = { ..req, cmd: "" }
+    let (ok_bad, _) = state.apply_app(bad_req, 100)
+    assert_false(ok_bad)
+    // Apply updates mutable config and performs a rolling reload
+    let updated : @protocol.StartRequest = { ..req, restart_delay_ms: 321 }
+    let (ok_apply, msg) = state.apply_app(updated, 100)
+    assert_true(ok_apply)
+    assert_true(msg.contains("apapp"))
+    assert_eq(state.apps.get("apapp").unwrap().restart_delay_ms, 321)
+    // Apply rescales instances to the requested count
+    let scaled : @protocol.StartRequest = { ..req, instances: 2 }
+    let (ok_scale, _) = state.apply_app(scaled, 100)
+    assert_true(ok_scale)
+    assert_eq(state.apps.get("apapp").unwrap().instances.length(), 2)
+    let (ok_del, _) = state.delete_app("apapp")
+    assert_true(ok_del)
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+async test "fast-exiting commands restart with backoff and error out" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/crashtest-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    // /bin/true exits instantly; with max_restarts=1 the instance must
+    // reach the terminal "errored" state after exceeding the restart budget.
+    let req = make_sleep_req("crash", "0", 1)
+    let crash_req : @protocol.StartRequest = {
+      ..req,
+      cmd: "/bin/true",
+      args: [],
+      max_restarts: 1,
+    }
+    let (ok_start, _) = state.start_app(crash_req)
+    assert_true(ok_start)
+    let mut errored = false
+    for _i = 0; _i < 100; _i = _i + 1 {
+      match state.apps.get("crash") {
+        Some(app) =>
+          if app.instances[0].status == "errored" {
+            errored = true
+            break
+          }
+        None => break
+      }
+      @async.sleep(100)
+    }
+    assert_true(errored)
+    let app = state.apps.get("crash").unwrap()
+    assert_true(app.instances[0].restarts >= 2)
+    assert_false(app.instances[0].desired_running)
+    ignore(state.delete_app("crash"))
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+async test "drain_instance_if_needed skips non-proxy apps and honors drain flag" {
+  let inst = make_test_inst(0)
+  inst.active_conns = 5
+  let app = make_test_app("noproxy", Map([]), [inst])
+  // No proxy configured: returns immediately without entering drain mode
+  drain_instance_if_needed(app, inst)
+  assert_false(inst.draining)
+  // Zero active connections: also returns immediately
+  let inst2 = make_test_inst(0)
+  let app2 = make_test_app("proxied", Map([]), [inst2])
+  app2.proxy_port = 8080
+  drain_instance_if_needed(app2, inst2)
+  assert_false(inst2.draining)
+}
+
+///|
+async test "drain_instance_if_needed respects drain timeout when connections persist" {
+  let inst = make_test_inst(0)
+  inst.active_conns = 99
+  let app = make_test_app("sticky", Map([]), [inst])
+  app.proxy_port = 8080
+  app.drain_timeout_ms = 150
+  let before = @async.now()
+  drain_instance_if_needed(app, inst)
+  let elapsed = @async.now() - before
+  assert_true(inst.draining)
+  // Timed out around drain_timeout_ms (generous upper bound for scheduling jitter)
+  assert_true(elapsed >= 100L)
+  assert_true(elapsed < 2000L)
+}
+
+///|
+test "worker_proxy_port derives per-instance ports from base resolution" {
+  let app = make_test_app("p", Map([]), [])
+  app.proxy_port = 9000
+  app.proxy_base_port = 0
+  assert_eq(worker_proxy_port(app, 0), 9001)
+  assert_eq(worker_proxy_port(app, 3), 9004)
+  app.proxy_base_port = 20000
+  assert_eq(worker_proxy_port(app, 0), 20000)
+  assert_eq(worker_proxy_port(app, 2), 20002)
+}
+
+///|
+test "is_ignored_watch_entry matches exact names and substring patterns" {
+  assert_true(is_ignored_watch_entry(".mooncakes", "/x/.mooncakes", []))
+  assert_true(is_ignored_watch_entry("build", "/x/build", ["build"]))
+  // Substring match against the full path
+  assert_true(is_ignored_watch_entry("a.txt", "/x/target/a.txt", ["target"]))
+  assert_false(is_ignored_watch_entry("src", "/x/src", ["target"]))
+  // Empty patterns never match
+  assert_false(is_ignored_watch_entry("", "/x/", [""]))
+  assert_false(is_ignored_watch_entry("main.mbt", "/x/main.mbt", []))
+}
+
+///|
+async test "compute_watch_fingerprint caps scan depth without crashing" {
+  let dir = "_build/fpdeep-\{@sys.getpid()}"
+  let mut deep = dir
+  for _i = 0; _i < 10; _i = _i + 1 {
+    deep = "\{deep}/d"
+  }
+  @fs.mkdir(deep, recursive=true, allow_existing=true)
+  @fs.write_text("\{deep}/leaf.txt", "leaf", create_mode=@fs.CreateOrTruncate)
+  let fp1 = compute_watch_fingerprint(".", [dir], [])
+  let fp2 = compute_watch_fingerprint(".", [dir], [])
+  assert_eq(fp1, fp2)
+  assert_true(fp1 != 0UL)
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}
+
+///|
+async test "resurrect_state reports parse failure on corrupt state file" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/badstate-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    @fs.write_text(
+      "\{home}/state.json",
+      "{corrupted json!!!",
+      create_mode=@fs.CreateOrTruncate,
+    )
+    let (ok, msg) = state.resurrect_state()
+    assert_false(ok)
+    assert_true(msg.contains("failed to parse"))
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+async test "start_app rejects out-of-range proxy port" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/proxytest-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    let req : @protocol.StartRequest = {
+      ..make_sleep_req("pxy", "30", 1),
+      proxy_port: 70000,
+    }
+    let (ok, msg) = state.start_app(req)
+    assert_false(ok)
+    assert_true(msg.contains("proxy_port"))
+    assert_true(state.apps.get("pxy") is None)
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+async test "reload_app with zero wait uses default step and reports rolling" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/reloadtest-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    let req = make_sleep_req("rlapp", "30", 2)
+    let (ok_start, _) = state.start_app(req)
+    assert_true(ok_start)
+    let old_pid = state.apps.get("rlapp").unwrap().instances[0].pid
+    let (ok_reload, msg) = state.reload_app("rlapp", 0)
+    assert_true(ok_reload)
+    assert_true(msg.contains("rlapp"))
+    // Rolling reload replaces the original process
+    let mut new_pid = 0
+    for _i = 0; _i < 50; _i = _i + 1 {
+      new_pid = state.apps.get("rlapp").unwrap().instances[0].pid
+      if new_pid > 0 && new_pid != old_pid {
+        break
+      }
+      @async.sleep(100)
+    }
+    assert_true(new_pid > 0)
+    assert_true(new_pid != old_pid)
+    // Reloading a single instance target works too
+    let (ok_one, _) = state.reload_app("rlapp:1", 100)
+    assert_true(ok_one)
+    let (ok_bad, _) = state.reload_app("rlapp:99", 100)
+    assert_false(ok_bad)
+    ignore(state.delete_app("rlapp"))
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
