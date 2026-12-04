@@ -1,4 +1,31 @@
 ///|
+const FNV_OFFSET_BASIS : UInt64 = 14695981039346656037UL
+
+///|
+const FNV_PRIME : UInt64 = 1099511628211UL
+
+///|
+fn fnv1a_update_u64(hash : UInt64, v : UInt64) -> UInt64 {
+  let mut h = hash
+  for shift = 0; shift < 64; shift = shift + 8 {
+    let b = (v >> shift) & 0xffUL
+    h = (h ^ b) * FNV_PRIME
+  }
+  h
+}
+
+///|
+fn fnv1a_update_str(hash : UInt64, s : String) -> UInt64 {
+  let mut h = hash
+  for i = 0; i < s.length(); i = i + 1 {
+    let ch = s[i].to_uint64()
+    h = (h ^ (ch & 0xffUL)) * FNV_PRIME
+    h = (h ^ ((ch >> 8) & 0xffUL)) * FNV_PRIME
+  }
+  (h ^ 0xffUL) * FNV_PRIME
+}
+
+///|
 fn resolve_watch_path(cwd : String, target : String) -> String {
   if target.has_prefix("/") {
     target
@@ -31,7 +58,7 @@ async fn scan_watch_path(
   path : String,
   ignores : Array[String],
   depth : Int32,
-  buf : StringBuilder,
+  hash : Ref[UInt64],
 ) -> Unit {
   if depth > 6 {
     return
@@ -41,7 +68,14 @@ async fn scan_watch_path(
     @fs.Regular => {
       let size = @fs.file_size(path) catch { _ => 0L }
       let ts = @fs.mtime(path) catch { _ => return }
-      buf.write_string("\{path}:\{size}:\{ts.msec()}:\{ts.subsec_nanos()};")
+      let mut h = fnv1a_update_str(hash.val, path)
+      h = fnv1a_update_u64(h, size.reinterpret_as_uint64())
+      h = fnv1a_update_u64(h, ts.msec().reinterpret_as_uint64())
+      h = fnv1a_update_u64(
+        h,
+        ts.subsec_nanos().to_int64().reinterpret_as_uint64(),
+      )
+      hash.val = h
     }
     @fs.Directory => {
       let entries = @fs.readdir(path, include_hidden=false, sort=true) catch {
@@ -54,7 +88,7 @@ async fn scan_watch_path(
           "\{path}/\{entry}"
         }
         if !is_ignored_watch_entry(entry, child, ignores) {
-          scan_watch_path(child, ignores, depth + 1, buf)
+          scan_watch_path(child, ignores, depth + 1, hash)
         }
       }
     }
@@ -67,13 +101,17 @@ async fn compute_watch_fingerprint(
   cwd : String,
   targets : Array[String],
   ignores : Array[String],
-) -> String {
-  let buf = StringBuilder()
+) -> UInt64 {
+  let hash : Ref[UInt64] = { val: FNV_OFFSET_BASIS, }
   for target in targets {
     let resolved = resolve_watch_path(cwd, target)
-    scan_watch_path(resolved, ignores, 0, buf)
+    scan_watch_path(resolved, ignores, 0, hash)
   }
-  buf.to_string()
+  if hash.val == 0UL {
+    1UL
+  } else {
+    hash.val
+  }
 }
 
 ///|
@@ -100,7 +138,7 @@ fn DaemonState::start_watch_loop(self : DaemonState) -> Unit {
           continue
         }
         let fp = compute_watch_fingerprint(app.cwd, app.watch, app.ignore_watch)
-        if app.watch_fingerprint.length() == 0 {
+        if app.watch_fingerprint == 0UL {
           app.watch_fingerprint = fp
         } else if fp != app.watch_fingerprint {
           app.watch_fingerprint = fp

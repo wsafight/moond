@@ -64,7 +64,7 @@ async fn DaemonState::start_app(
     } else {
       @protocol.DEFAULT_WATCH_DELAY_MS
     },
-    watch_fingerprint: "",
+    watch_fingerprint: 0UL,
     kill_timeout_ms: if req.kill_timeout_ms > 0 {
       req.kill_timeout_ms
     } else {

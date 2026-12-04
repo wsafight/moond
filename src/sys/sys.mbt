@@ -86,6 +86,9 @@ pub const SIGHUP : Int32 = 1
 extern "C" fn moond_local_time_part(kind : Int32) -> Int32 = "moond_local_time_part"
 
 ///|
+extern "C" fn moond_unix_seconds() -> Int64 = "moond_unix_seconds"
+
+///|
 /// Return local time component:
 /// 0=year, 1=month(1..12), 2=day(1..31), 3=hour(0..23), 4=minute(0..59), 5=second(0..59), 6=dow(0..6, Sun=0).
 pub fn local_time_part(kind : Int32) -> Int32 {
@@ -102,13 +105,26 @@ fn pad2(n : Int32) -> String {
 }
 
 ///|
-/// Format current local time as "YYYY-MM-DD HH:MM:SS".
+let cached_ts_sec : Ref[Int64] = { val: -1L, }
+
+///|
+let cached_ts_str : Ref[String] = { val: "", }
+
+///|
+/// Format current local time as "YYYY-MM-DD HH:MM:SS" (cached per second).
 pub fn local_timestamp() -> String {
+  let sec = moond_unix_seconds()
+  if sec == cached_ts_sec.val && cached_ts_str.val.length() > 0 {
+    return cached_ts_str.val
+  }
   let y = local_time_part(0)
   let mo = pad2(local_time_part(1))
   let d = pad2(local_time_part(2))
   let h = pad2(local_time_part(3))
   let mi = pad2(local_time_part(4))
   let s = pad2(local_time_part(5))
-  "\{y}-\{mo}-\{d} \{h}:\{mi}:\{s}"
+  let formatted = "\{y}-\{mo}-\{d} \{h}:\{mi}:\{s}"
+  cached_ts_sec.val = sec
+  cached_ts_str.val = formatted
+  formatted
 }

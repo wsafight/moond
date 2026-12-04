@@ -53,7 +53,7 @@ fn make_test_app(
     watch: [],
     ignore_watch: [],
     watch_delay_ms: 500,
-    watch_fingerprint: "",
+    watch_fingerprint: 0UL,
     kill_timeout_ms: 3000,
     max_memory_bytes: 0L,
     cron_restart: "",

@@ -30,7 +30,7 @@ priv struct ManagedApp {
   mut watch : Array[String]
   mut ignore_watch : Array[String]
   mut watch_delay_ms : Int32
-  mut watch_fingerprint : String
+  mut watch_fingerprint : UInt64
   mut kill_timeout_ms : Int32
   mut max_memory_bytes : Int64
   mut cron_restart : String

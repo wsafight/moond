@@ -4,13 +4,15 @@ async fn DaemonState::stop_app(
   target : String,
 ) -> (Bool, String) {
   if target == "all" {
+    let all_insts : Array[ManagedInstance] = []
     let mut count = 0
     for _, app in self.apps {
       for inst in app.instances {
-        DaemonState::stop_instance(inst)
+        all_insts.push(inst)
       }
       count = count + 1
     }
+    DaemonState::stop_instances_concurrent(all_insts)
     return (true, "stopped all (\{count} app(s))")
   }
   let (name, inst_id) = @protocol.parse_target(target)
@@ -26,9 +28,7 @@ async fn DaemonState::stop_app(
             (false, "instance id \{id} out of range for '\{name}'")
           }
         None => {
-          for inst in app.instances {
-            DaemonState::stop_instance(inst)
-          }
+          DaemonState::stop_instances_concurrent(app.instances)
           (true, "stopped '\{name}'")
         }
       }
@@ -41,15 +41,19 @@ async fn DaemonState::restart_app(
   target : String,
 ) -> (Bool, String) {
   if target == "all" {
+    let all_insts : Array[ManagedInstance] = []
     let mut count = 0
     for _, app in self.apps {
       for inst in app.instances {
-        DaemonState::stop_instance(inst)
+        all_insts.push(inst)
       }
+      count = count + 1
+    }
+    DaemonState::stop_instances_concurrent(all_insts)
+    for _, app in self.apps {
       for inst in app.instances {
         self.spawn_instance_loop(app, inst)
       }
-      count = count + 1
     }
     @async.sleep(80)
     return (true, "restarted all (\{count} app(s))")
@@ -70,9 +74,7 @@ async fn DaemonState::restart_app(
             (false, "instance id \{id} out of range for '\{name}'")
           }
         None => {
-          for inst in app.instances {
-            DaemonState::stop_instance(inst)
-          }
+          DaemonState::stop_instances_concurrent(app.instances)
           for inst in app.instances {
             self.spawn_instance_loop(app, inst)
           }
@@ -202,28 +204,23 @@ async fn DaemonState::delete_app(
 ) -> (Bool, String) {
   if target == "all" {
     let names : Array[String] = []
-    for name, _ in self.apps {
+    let all_insts : Array[ManagedInstance] = []
+    for name, app in self.apps {
       names.push(name)
-    }
-    for name in names {
-      match self.apps.get(name) {
-        Some(app) => {
-          for inst in app.instances {
-            DaemonState::stop_instance(inst)
-          }
-          self.apps.remove(name)
-        }
-        None => ()
+      for inst in app.instances {
+        all_insts.push(inst)
       }
+    }
+    DaemonState::stop_instances_concurrent(all_insts)
+    for name in names {
+      self.apps.remove(name)
     }
     return (true, "deleted all (\{names.length()} app(s))")
   }
   match self.apps.get(target) {
     None => (false, "app '\{target}' not found")
     Some(app) => {
-      for inst in app.instances {
-        DaemonState::stop_instance(inst)
-      }
+      DaemonState::stop_instances_concurrent(app.instances)
       self.apps.remove(target)
       (true, "deleted '\{target}'")
     }

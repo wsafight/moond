@@ -92,11 +92,13 @@ async fn DaemonState::resurrect_state(self : DaemonState) -> (Bool, String) {
 ///|
 async fn DaemonState::stop_all(self : DaemonState) -> Unit nocancel {
   self.shutting_down = true
+  let all_insts : Array[ManagedInstance] = []
   for _, app in self.apps {
     for inst in app.instances {
-      DaemonState::stop_instance(inst)
+      all_insts.push(inst)
     }
   }
+  DaemonState::stop_instances_concurrent(all_insts)
 }
 
 ///|

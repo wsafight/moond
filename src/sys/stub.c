@@ -210,3 +210,8 @@ int32_t moond_local_time_part(int32_t kind) {
     default: return 0;
   }
 }
+
+MOONBIT_FFI_EXPORT
+int64_t moond_unix_seconds(void) {
+  return (int64_t)time(NULL);
+}

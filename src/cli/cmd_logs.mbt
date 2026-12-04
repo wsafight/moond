@@ -1,4 +1,72 @@
 ///|
+/// Read the last `limit` lines of a log file using an expanding tail window
+/// (starting at 64KB) so large log files are never loaded whole into RAM.
+async fn read_tail_lines(
+  path : String,
+  file_sz : Int64,
+  limit : Int32,
+) -> Array[String] {
+  if file_sz <= 0L || limit <= 0 {
+    return []
+  }
+  let mut window : Int64 = 65_536L
+  let max_window : Int64 = 1_048_576L
+  while true {
+    let offset = if file_sz > window { file_sz - window } else { 0L }
+    let raw : Bytes = try {
+      let file = @fs.open(path, mode=@fs.ReadOnly)
+      defer file.close()
+      file.at(offset).read_all()
+    } catch {
+      _ => return []
+    }
+    let text = @utf8.decode_lossy(raw)
+    let all_lines : Array[String] = []
+    for part in text.split("\n") {
+      all_lines.push(part.to_owned())
+    }
+    // Strip trailing empty line caused by final '\n'
+    if all_lines.length() > 0 && all_lines[all_lines.length() - 1].length() == 0 {
+      ignore(all_lines.pop())
+    }
+    // If we started mid-file, drop the first partial line unless we already hit max_window
+    let start_idx = if offset > 0L && all_lines.length() > 0 { 1 } else { 0 }
+    let available = all_lines.length() - start_idx
+    if available >= limit || offset == 0L || window >= max_window {
+      let from = if available > limit {
+        all_lines.length() - limit
+      } else {
+        start_idx
+      }
+      let out : Array[String] = []
+      for j = from; j < all_lines.length(); j = j + 1 {
+        out.push(all_lines[j])
+      }
+      return out
+    }
+    window = window * 2L
+  }
+  []
+}
+
+///|
+async fn print_log_tail(
+  path : String,
+  lines_limit : Int32,
+  paths : Array[String],
+  offsets : Array[Int64],
+) -> Unit {
+  paths.push(path)
+  let file_sz = @fs.file_size(path) catch { _ => 0L }
+  offsets.push(file_sz)
+  let lines = read_tail_lines(path, file_sz, lines_limit)
+  println("==> \{path} <==")
+  for line in lines {
+    println(line)
+  }
+}
+
+///|
 async fn cmd_logs(args : ArrayView[String]) -> Int32 {
   if args.length() < 1 {
     println(
@@ -35,19 +103,7 @@ async fn cmd_logs(args : ArrayView[String]) -> Int32 {
     @protocol.merged_out_log_path(home, name)
   }
   if @fs.exists(merged_path) {
-    paths.push(merged_path)
-    let file_sz = @fs.file_size(merged_path) catch { _ => 0L }
-    offsets.push(file_sz)
-    let lines = @fs.read_lines(merged_path)
-    let start = if lines.length() > lines_limit {
-      lines.length() - lines_limit
-    } else {
-      0
-    }
-    println("==> \{merged_path} <==")
-    for j = start; j < lines.length(); j = j + 1 {
-      println(lines[j])
-    }
+    print_log_tail(merged_path, lines_limit, paths, offsets)
   }
   let mut idx : Int32 = 0
   while idx < 64 {
@@ -57,19 +113,7 @@ async fn cmd_logs(args : ArrayView[String]) -> Int32 {
       @protocol.out_log_path(home, name, idx)
     }
     if @fs.exists(path) {
-      paths.push(path)
-      let file_sz = @fs.file_size(path) catch { _ => 0L }
-      offsets.push(file_sz)
-      let lines = @fs.read_lines(path)
-      let start = if lines.length() > lines_limit {
-        lines.length() - lines_limit
-      } else {
-        0
-      }
-      println("==> \{path} <==")
-      for j = start; j < lines.length(); j = j + 1 {
-        println(lines[j])
-      }
+      print_log_tail(path, lines_limit, paths, offsets)
       idx = idx + 1
     } else {
       break

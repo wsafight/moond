@@ -162,3 +162,28 @@ async fn DaemonState::stop_instance(inst : ManagedInstance) -> Unit nocancel {
   inst.cpu_tenths = 0
   inst.status = "stopped"
 }
+
+///|
+/// Stop multiple instances concurrently so graceful timeouts do not stack linearly.
+async fn DaemonState::stop_instances_concurrent(
+  instances : Array[ManagedInstance],
+) -> Unit nocancel {
+  if instances.length() == 0 {
+    return
+  }
+  if instances.length() == 1 {
+    DaemonState::stop_instance(instances[0])
+    return
+  }
+  @async.protect_from_cancel(async fn() {
+    @async.with_task_group(fn(g) {
+      for inst in instances {
+        g.spawn_bg(allow_failure=true, async fn() {
+          DaemonState::stop_instance(inst)
+        })
+      }
+    })
+  }) catch {
+    _ => ()
+  }
+}
