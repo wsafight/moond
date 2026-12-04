@@ -2,9 +2,9 @@
 
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-wsafight%2Fmoond-818cf8?style=flat-square)](https://mooncakes.io/docs/wsafight/moond)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-38bdf8?style=flat-square)](https://wsafight.github.io/moond/zh/)
-[![License](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](./LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](https://github.com/wsafight/moond/blob/main/LICENSE)
 
-[English](./README.md) | **简体中文**
+[English](https://github.com/wsafight/moond/blob/main/README.md) | **简体中文**
 
 面向 [MoonBit](https://www.moonbitlang.com/) 生态的轻量级原生进程管理器（Daemon & Cluster Supervisor）。
 
@@ -138,7 +138,7 @@ bash test_e2e.sh
 
 ## 官网与文档站
 
-完整文档（快速开始、CLI 参考、架构设计与项目定位）位于 [`site/`](./site/) 目录，基于 Astro 构建并配置了 GitHub Pages 自动部署：
+完整文档（快速开始、CLI 参考、架构设计与项目定位）位于 [`site/`](https://github.com/wsafight/moond/tree/main/site) 目录，基于 Astro 构建并配置了 GitHub Pages 自动部署：
 
 ```bash
 cd site

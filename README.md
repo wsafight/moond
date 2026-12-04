@@ -2,9 +2,9 @@
 
 [![mooncakes.io](https://img.shields.io/badge/mooncakes.io-wsafight%2Fmoond-818cf8?style=flat-square)](https://mooncakes.io/docs/wsafight/moond)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-38bdf8?style=flat-square)](https://wsafight.github.io/moond/)
-[![License](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](./LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](https://github.com/wsafight/moond/blob/main/LICENSE)
 
-**English** | [简体中文](./README.zh-CN.md)
+**English** | [简体中文](https://github.com/wsafight/moond/blob/main/README.zh-CN.md)
 
 A lightweight native process manager (Daemon & Cluster Supervisor) built for the [MoonBit](https://www.moonbitlang.com/) ecosystem.
 
@@ -142,7 +142,7 @@ bash test_e2e.sh
 
 ## Website & Documentation
 
-Full documentation (Getting Started, CLI & Config Reference, Architecture, and Positioning) lives in [`site/`](./site/), built with Astro (English default with Chinese under `/zh/`):
+Full documentation (Getting Started, CLI & Config Reference, Architecture, and Positioning) lives in [`site/`](https://github.com/wsafight/moond/tree/main/site), built with Astro (English default with Chinese under `/zh/`):
 
 ```bash
 cd site
