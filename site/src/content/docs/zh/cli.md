@@ -10,16 +10,17 @@ section: 使用指南
 | 命令 | 说明 |
 | --- | --- |
 | `moond start [options] <cmd> [args...]` | 启动并托管单实例或多实例应用 |
-| `moond start <config.json>` | 从声明式 JSON 配置文件批量启动应用 |
+| `moond start <config.json> [--only <name>] [--env <profile>]` | 从声明式 JSON 配置文件批量启动应用 |
+| `moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]` | 幂等发版：缺失的启动、已运行的滚动重载（别名：`startOrReload`） |
 | `moond ls [--json]` / `list` / `status` | 查看所有应用与实例的 PID、状态、内存（RSS）、CPU、重启次数与运行时长；`--json` 输出原始 JSON |
-| `moond describe <name>` / `info` | 查看单个应用的完整配置、环境变量、日志路径与各实例指标 |
+| `moond describe <name>` / `info` | 查看单个应用的完整配置、环境变量、监听配置、日志路径与各实例指标 |
 | `moond logs <name> [-n <lines>] [--err] [-f]` | 查看或按字节偏移增量追踪应用日志 |
 | `moond flush [name]` | 清空指定应用（或全部应用）的日志文件 |
-| `moond restart <name>` | 重启指定应用的全部实例 |
-| `moond reload <name> [--wait-ms <ms>]` | 逐实例零停机滚动重启（每个实例启动后等待 `wait-ms`，默认 500ms） |
+| `moond restart <name\|config.json> [--only <name>]` | 重启指定应用或配置文件中的全部实例 |
+| `moond reload <name\|config.json> [--only <name>] [--wait <ms>]` | 逐实例零停机滚动重启（兼容 `--wait-ms`） |
 | `moond scale <name> <instances>` | 动态扩缩容实例数（扩容追加新实例，缩容优雅停止多余实例） |
-| `moond stop <name>` | 优雅停止指定应用（`SIGTERM` + 进程组清理） |
-| `moond delete <name>` / `rm` | 停止并从托管列表中移除应用 |
+| `moond stop <name\|config.json> [--only <name>]` | 优雅停止指定应用或配置文件中的应用（`SIGTERM` + 进程组清理） |
+| `moond delete <name\|config.json> [--only <name>]` / `rm` | 停止并从托管列表中移除应用 |
 | `moond save` | 将当前应用配置持久化到 `MOOND_HOME/state.json` |
 | `moond resurrect` | 自动拉起 daemon 并恢复 `state.json` 中的全部应用 |
 | `moond startup [systemd\|launchd]` | 生成 Linux `systemd` 或 macOS `launchd` 开机自启配置模板 |
@@ -38,6 +39,10 @@ section: 使用指南
 | `--restart-delay <ms>` | `1000` | 崩溃重启基础退避时间（指数退避，上限 30s） |
 | `--min-uptime <ms>` | `10000` | 连续稳定运行超过该时长后，自动清零连续崩溃计数 |
 | `--max-log-bytes <bytes>` | `10485760` (10MB) | 启动/重启及运行中定期检查，达到阈值自动轮转为 `.1` 并截断 |
+| `--watch [path]` | 关闭 | 监听文件或目录变化并自动防抖滚动重启（可重复传入，默认监听 `cwd`） |
+| `--ignore-watch <pattern>` | `.git`、`node_modules`、`.mooncakes` | 忽略匹配的监听路径（可重复传入） |
+| `--watch-delay <ms>` | `500` | 检测到变更后的防抖等待时间（毫秒） |
+| `--only <name>` | 全部应用 | 对 `moond.json` 执行命令时仅操作指定应用 |
 
 ## 自动注入的 Worker 环境变量
 

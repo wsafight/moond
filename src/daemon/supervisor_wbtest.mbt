@@ -53,6 +53,10 @@ test "build_instance_env merges user env and injects MOOND vars" {
     restart_delay_ms: 100,
     min_uptime_ms: 1000L,
     max_log_bytes: 1024L,
+    watch: [],
+    ignore_watch: [],
+    watch_delay_ms: 500,
+    watch_fingerprint: "",
     instances: [inst0, inst1],
   }
   let merged = build_instance_env(app, inst1)
@@ -88,6 +92,10 @@ test "ManagedApp::to_start_request preserves all fields" {
     restart_delay_ms: 250,
     min_uptime_ms: 3000L,
     max_log_bytes: 4096L,
+    watch: ["src"],
+    ignore_watch: ["dist"],
+    watch_delay_ms: 300,
+    watch_fingerprint: "",
     instances: [inst],
   }
   let req = app.to_start_request()
@@ -122,6 +130,9 @@ async test "DaemonState rejects invalid start and missing app actions" {
       restart_delay_ms: 100,
       min_uptime_ms: 1000L,
       max_log_bytes: 1024L,
+      watch: [],
+      ignore_watch: [],
+      watch_delay_ms: 500,
     }
     let (ok1, _) = state.start_app(empty_name)
     assert_false(ok1)
@@ -137,6 +148,9 @@ async test "DaemonState rejects invalid start and missing app actions" {
       restart_delay_ms: 100,
       min_uptime_ms: 1000L,
       max_log_bytes: 1024L,
+      watch: [],
+      ignore_watch: [],
+      watch_delay_ms: 500,
     }
     let (ok2, _) = state.start_app(empty_cmd)
     assert_false(ok2)
@@ -155,4 +169,17 @@ async test "DaemonState rejects invalid start and missing app actions" {
     assert_false(ok_scale_miss)
     assert_eq(state.list_apps().length(), 0)
   })
+}
+
+///|
+test "resolve_watch_path and is_ignored_watch_entry behave as expected" {
+  assert_eq(resolve_watch_path("/app", "src"), "/app/src")
+  assert_eq(resolve_watch_path("/app/", "src"), "/app/src")
+  assert_eq(resolve_watch_path("/app", "/etc/conf"), "/etc/conf")
+  assert_true(is_ignored_watch_entry(".git", "/app/.git", []))
+  assert_true(is_ignored_watch_entry("node_modules", "/app/node_modules", []))
+  assert_true(is_ignored_watch_entry("tmp.log", "/app/tmp.log", [".log"]))
+  assert_false(
+    is_ignored_watch_entry("main.mbt", "/app/src/main.mbt", [".log"]),
+  )
 }

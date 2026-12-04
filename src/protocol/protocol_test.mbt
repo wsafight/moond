@@ -41,6 +41,9 @@ test "request structs round-trip through JSON parsers" {
     restart_delay_ms: 500,
     min_uptime_ms: 5000L,
     max_log_bytes: 1024L,
+    watch: ["src"],
+    ignore_watch: ["logs"],
+    watch_delay_ms: 250,
   }
   let start_bytes = @utf8.encode(@json.ToJson::to_json(start_req).stringify())
   let decoded_start = @protocol.parse_start_request(start_bytes)
@@ -55,6 +58,10 @@ test "request structs round-trip through JSON parsers" {
   assert_eq(decoded_start.restart_delay_ms, 500)
   assert_eq(decoded_start.min_uptime_ms, 5000L)
   assert_eq(decoded_start.max_log_bytes, 1024L)
+  assert_eq(decoded_start.watch.length(), 1)
+  assert_eq(decoded_start.watch[0], "src")
+  assert_eq(decoded_start.ignore_watch.length(), 1)
+  assert_eq(decoded_start.watch_delay_ms, 250)
 
   let name_req : @protocol.NameRequest = { name: "worker", }
   let decoded_name = @protocol.parse_name_request(
@@ -199,4 +206,40 @@ test "request parsers fail on malformed json" {
     _ => true
   }
   assert_true(failed_scale)
+}
+
+///|
+test "parse_config_json supports watch forms and env_profile overrides" {
+  let cfg =
+    #|{
+    #|  "apps": [
+    #|    {
+    #|      "name": "a",
+    #|      "cmd": "./a.exe",
+    #|      "cwd": "/srv/a",
+    #|      "env": { "MODE": "dev", "COMMON": "1" },
+    #|      "env_production": { "MODE": "prod", "EXTRA": "yes" },
+    #|      "watch": true,
+    #|      "ignore_watch": ["tmp"],
+    #|      "watch_delay_ms": 200
+    #|    },
+    #|    {
+    #|      "name": "b",
+    #|      "cmd": "./b.exe",
+    #|      "watch": ["src", "config.json"]
+    #|    }
+    #|  ]
+    #|}
+  let reqs = @protocol.parse_config_json(cfg, ".", env_profile="production")
+  assert_eq(reqs.length(), 2)
+  assert_eq(reqs[0].env.get("MODE"), Some("prod"))
+  assert_eq(reqs[0].env.get("COMMON"), Some("1"))
+  assert_eq(reqs[0].env.get("EXTRA"), Some("yes"))
+  assert_eq(reqs[0].watch.length(), 1)
+  assert_eq(reqs[0].watch[0], "/srv/a")
+  assert_eq(reqs[0].ignore_watch.length(), 1)
+  assert_eq(reqs[0].watch_delay_ms, 200)
+  assert_eq(reqs[1].watch.length(), 2)
+  assert_eq(reqs[1].watch[0], "src")
+  assert_eq(reqs[1].watch[1], "config.json")
 }

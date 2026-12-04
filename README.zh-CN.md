@@ -13,7 +13,8 @@
 - **稳定时长与指数退避重启**：支持 `--min-uptime`（稳定运行满阈值后清零连续崩溃计数）、`--restart-delay` 与 `--max-restarts`，停止时按进程组清理防止孤儿子进程残留。
 - **实时指标与运维输出**：`moond ls` 展示每个实例的 RSS 内存与累计 CPU 时间，支持 `moond ls --json` 机器可读输出、`moond describe <name>` 详情查询与 `moond startup`（`systemd` / `launchd` 开机自启模板）。
 - **控制面 Token 鉴权**：Daemon 启动时在 `MOOND_HOME/token` 生成 `0600` 权限随机令牌，所有控制面 API 均强制校验 `Authorization: Bearer <token>`。
-- **声明式配置与状态持久化**：支持 `moond start moond.json` 批量启动，以及 `moond save` / `moond resurrect` 将托管清单持久化到 `state.json` 并一键恢复。
+- **声明式配置全生命周期与状态持久化**：支持对 `moond.json` 直接执行 `start` / `apply`（`startOrReload`）/ `reload` / `restart` / `stop` / `delete`，支持 `--only <name>` 与 `--env <profile>`（合并 `env_<profile>`），并提供 `save` / `resurrect`。
+- **文件变化监听自动重载（`--watch`）**：支持 `--watch`、`--ignore-watch`、`--watch-delay` 监听二进制或目录变更，防抖后自动触发滚动重启。
 - **增量日志追踪与运行时轮转**：`moond logs <name> -f` 按字节偏移增量读取，支持 `moond flush [name]` 与后台定期检查 `--max-log-bytes` 自动拷贝截断轮转（`.1`）。
 
 ## 快速开始
@@ -86,7 +87,16 @@ $BIN startup systemd   # 或 launchd
 ```
 
 ```bash
-$BIN start moond.json
+# 按配置启动（支持 --only 过滤单应用、--env 合并 env_production）
+$BIN start moond.json --only api --env production
+
+# 幂等发版：缺失的启动、已运行的滚动重载（别名 startOrReload）
+$BIN apply moond.json --env production
+
+# 直接对配置文件执行全生命周期操作
+$BIN reload moond.json --only api
+$BIN stop moond.json
+$BIN delete moond.json
 ```
 
 ### 环境变量

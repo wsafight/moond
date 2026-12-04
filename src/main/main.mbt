@@ -9,16 +9,23 @@ fn print_help() -> Unit {
       #|
       #|Usage:
       #|  moond start [options] <cmd> [args...]        Start and supervise an app
-      #|  moond start <config.json>                    Start apps from moond.json
+      #|  moond start <config.json> [--only <name>] [--env <profile>]
+      #|                                               Start apps from moond.json
+      #|  moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]
+      #|                                               Start missing apps, reload existing (alias: startOrReload)
       #|  moond ls [--json]                            List managed apps and instances
       #|  moond describe <name>                        Show detailed config and metrics
       #|  moond logs <name> [-n <lines>] [--err] [-f]  Show or follow app logs
       #|  moond flush [name]                           Truncate logs for one or all apps
-      #|  moond stop <name>                            Gracefully stop an app
-      #|  moond restart <name>                         Restart an app
-      #|  moond reload <name> [--wait <ms>]            Zero-downtime rolling reload
+      #|  moond stop <name|config.json> [--only <name>]
+      #|                                               Gracefully stop app(s)
+      #|  moond restart <name|config.json> [--only <name>]
+      #|                                               Restart app(s)
+      #|  moond reload <name|config.json> [--only <name>] [--wait <ms>]
+      #|                                               Zero-downtime rolling reload
       #|  moond scale <name> <instances>               Dynamically scale instance count
-      #|  moond delete <name>                          Stop and remove an app
+      #|  moond delete <name|config.json> [--only <name>]
+      #|                                               Stop and remove app(s)
       #|  moond save                                   Save running app list to state.json
       #|  moond resurrect                              Restore apps from state.json
       #|  moond startup [systemd|launchd]              Generate boot startup config
@@ -36,6 +43,10 @@ fn print_help() -> Unit {
       #|  --restart-delay <ms>       Base backoff delay in ms (default: 1000)
       #|  --min-uptime <ms>          Uptime to reset crash counter (default: 10000)
       #|  --max-log-bytes <bytes>    Rotate log when >= bytes (default: 10485760)
+      #|  --watch [path]             Watch file/dir changes and auto-reload (repeatable)
+      #|  --ignore-watch <pattern>   Ignore matching watch paths (repeatable)
+      #|  --watch-delay <ms>         Debounce delay before auto-reload (default: 500)
+      #|  --only <name>              Filter a single app when operating on moond.json
       #|  --                         Stop parsing moond options
       #|
       #|Environment:
@@ -207,22 +218,52 @@ async fn post_api(
 }
 
 ///|
+async fn load_config_requests(
+  config_path : String,
+  default_cwd : String,
+  env_profile : String,
+  only_name : String,
+) -> Array[@protocol.StartRequest]? {
+  let text = @fs.read_text(config_path) catch {
+    e => {
+      println("[moond] error: failed to read '\{config_path}': \{e}")
+      return None
+    }
+  }
+  let reqs = @protocol.parse_config_json(text, default_cwd, env_profile~) catch {
+    e => {
+      println("[moond] error: invalid config '\{config_path}': \{e}")
+      return None
+    }
+  }
+  if only_name.length() == 0 {
+    return Some(reqs)
+  }
+  let filtered : Array[@protocol.StartRequest] = []
+  for req in reqs {
+    if req.name == only_name {
+      filtered.push(req)
+    }
+  }
+  if filtered.length() == 0 {
+    println("[moond] error: app '\{only_name}' not found in '\{config_path}'")
+    return None
+  }
+  Some(filtered)
+}
+
+///|
 async fn start_from_config(
   exe_path : String,
   config_path : String,
   default_cwd : String,
+  env_profile : String,
+  only_name : String,
 ) -> Int32 {
-  let text = @fs.read_text(config_path) catch {
-    e => {
-      println("[moond] error: failed to read '\{config_path}': \{e}")
-      return 1
-    }
-  }
-  let reqs = @protocol.parse_config_json(text, default_cwd) catch {
-    e => {
-      println("[moond] error: invalid config '\{config_path}': \{e}")
-      return 1
-    }
+  let reqs = match
+    load_config_requests(config_path, default_cwd, env_profile, only_name) {
+    Some(r) => r
+    None => return 1
   }
   if reqs.length() == 0 {
     println("[moond] config '\{config_path}' contains no apps")
@@ -251,15 +292,98 @@ async fn start_from_config(
 }
 
 ///|
+async fn cmd_apply(exe_path : String, args : ArrayView[String]) -> Int32 {
+  let mut config_path = ""
+  let mut only_name = ""
+  let mut env_profile = ""
+  let mut wait_ms : Int32 = 300
+  let mut i = 0
+  while i < args.length() {
+    let arg = args[i]
+    if arg == "--only" && i + 1 < args.length() {
+      only_name = args[i + 1]
+      i = i + 2
+    } else if (arg == "--env" || arg == "-e") && i + 1 < args.length() {
+      env_profile = args[i + 1]
+      i = i + 2
+    } else if (arg == "--wait" || arg == "--wait-ms") && i + 1 < args.length() {
+      wait_ms = @string.parse_int(args[i + 1]) catch { _ => 300 }
+      i = i + 2
+    } else if config_path.length() == 0 {
+      config_path = arg
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  if config_path.length() == 0 {
+    println(
+      "error: missing config file. Usage: moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]",
+    )
+    return 1
+  }
+  let default_cwd = @env.current_dir().unwrap_or(".")
+  let reqs = match
+    load_config_requests(config_path, default_cwd, env_profile, only_name) {
+    Some(r) => r
+    None => return 1
+  }
+  if reqs.length() == 0 {
+    println("[moond] config '\{config_path}' contains no apps")
+    return 0
+  }
+  let port = @protocol.moond_port()
+  if !ensure_daemon_running(exe_path, port) {
+    println("error: failed to start moond daemon on port \{port}")
+    return 1
+  }
+  let existing : Map[String, Bool] = Map([])
+  let url = "\{@protocol.daemon_base_url(port)}/apps"
+  let headers = read_auth_headers()
+  let (_, body) = @http.get(url, headers~)
+  let resp : @protocol.AppsResponse = @json.from_json(body.json())
+  for app in resp.apps {
+    existing[app.name] = true
+  }
+  let mut failed = 0
+  for req in reqs {
+    let (ok, msg) = match existing.get(req.name) {
+      Some(_) => {
+        let r : @protocol.ReloadRequest = { name: req.name, wait_ms, }
+        post_api(port, "/apps/reload", @json.ToJson::to_json(r))
+      }
+      None => post_api(port, "/apps/start", @json.ToJson::to_json(req))
+    }
+    if ok {
+      println("[moond] \{msg}")
+    } else {
+      println("[moond] error (\{req.name}): \{msg}")
+      failed = failed + 1
+    }
+  }
+  if failed > 0 {
+    1
+  } else {
+    0
+  }
+}
+
+///|
 async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
   let mut name = ""
   let mut instances : Int32 = 1
   let mut cwd = @env.current_dir().unwrap_or(".")
   let env_map : Map[String, String] = Map([])
+  let mut env_profile = ""
+  let mut only_name = ""
   let mut max_restarts = @protocol.DEFAULT_MAX_RESTARTS
   let mut restart_delay_ms = @protocol.DEFAULT_RESTART_DELAY_MS
   let mut min_uptime_ms = @protocol.DEFAULT_MIN_UPTIME_MS
   let mut max_log_bytes = @protocol.DEFAULT_MAX_LOG_BYTES
+  let watch : Array[String] = []
+  let ignore_watch : Array[String] = []
+  let mut watch_delay_ms = @protocol.DEFAULT_WATCH_DELAY_MS
+  let mut watch_flag_without_path = false
   let cmd_parts : Array[String] = []
   let mut passthrough = false
   let mut i = 0
@@ -282,9 +406,11 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     } else if (arg == "-e" || arg == "--env") && i + 1 < args.length() {
       match parse_kv(args[i + 1]) {
         Some((k, v)) => env_map[k] = v
-        None =>
-          println("[moond] warning: ignoring invalid env '\{args[i + 1]}'")
+        None => env_profile = args[i + 1]
       }
+      i = i + 2
+    } else if arg == "--only" && i + 1 < args.length() {
+      only_name = args[i + 1]
       i = i + 2
     } else if arg == "--cwd" && i + 1 < args.length() {
       cwd = args[i + 1]
@@ -309,6 +435,24 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         _ => @protocol.DEFAULT_MAX_LOG_BYTES
       }
       i = i + 2
+    } else if arg == "--watch" || arg == "-w" {
+      if i + 1 < args.length() &&
+        !args[i + 1].has_prefix("-") &&
+        args[i + 1] != "--" {
+        watch.push(args[i + 1])
+        i = i + 2
+      } else {
+        watch_flag_without_path = true
+        i = i + 1
+      }
+    } else if arg == "--ignore-watch" && i + 1 < args.length() {
+      ignore_watch.push(args[i + 1])
+      i = i + 2
+    } else if arg == "--watch-delay" && i + 1 < args.length() {
+      watch_delay_ms = @string.parse_int(args[i + 1]) catch {
+        _ => @protocol.DEFAULT_WATCH_DELAY_MS
+      }
+      i = i + 2
     } else {
       cmd_parts.push(arg)
       i = i + 1
@@ -321,7 +465,16 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     return 1
   }
   if cmd_parts.length() == 1 && !passthrough && cmd_parts[0].has_suffix(".json") {
-    return start_from_config(exe_path, cmd_parts[0], cwd)
+    return start_from_config(
+      exe_path,
+      cmd_parts[0],
+      cwd,
+      env_profile,
+      only_name,
+    )
+  }
+  if watch_flag_without_path && watch.length() == 0 {
+    watch.push(cwd)
   }
   let cmd = cmd_parts[0]
   let cmd_args : Array[String] = []
@@ -347,6 +500,9 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     restart_delay_ms,
     min_uptime_ms,
     max_log_bytes,
+    watch,
+    ignore_watch,
+    watch_delay_ms,
   }
   let (ok, msg) = post_api(port, "/apps/start", @json.ToJson::to_json(req))
   if ok {
@@ -488,6 +644,16 @@ async fn cmd_describe(args : ArrayView[String]) -> Int32 {
       println("  restart_delay:  \{app.restart_delay_ms}ms")
       println("  min_uptime:     \{app.min_uptime_ms}ms")
       println("  max_log_bytes:  \{app.max_log_bytes}")
+      if app.watch.length() > 0 {
+        println(
+          "  watch:          \{@json.ToJson::to_json(app.watch).stringify()} (delay=\{app.watch_delay_ms}ms)",
+        )
+        if app.ignore_watch.length() > 0 {
+          println(
+            "  ignore_watch:   \{@json.ToJson::to_json(app.ignore_watch).stringify()}",
+          )
+        }
+      }
       println("  instances:      \{app.instances.length()}")
       for inst in app.instances {
         let uptime = format_uptime(resp.now_ms, inst.started_at, inst.status)
@@ -507,15 +673,21 @@ async fn cmd_describe(args : ArrayView[String]) -> Int32 {
 ///|
 async fn cmd_reload(args : ArrayView[String]) -> Int32 {
   if args.length() < 1 {
-    println("error: missing app name. Usage: moond reload <name> [--wait <ms>]")
+    println(
+      "error: missing app name or config file. Usage: moond reload <name|config.json> [--only <name>] [--wait <ms>]",
+    )
     return 1
   }
-  let name = args[0]
+  let target = args[0]
   let mut wait_ms : Int32 = 300
+  let mut only_name = ""
   let mut i = 1
   while i < args.length() {
     if (args[i] == "--wait" || args[i] == "--wait-ms") && i + 1 < args.length() {
       wait_ms = @string.parse_int(args[i + 1]) catch { _ => 300 }
+      i = i + 2
+    } else if args[i] == "--only" && i + 1 < args.length() {
+      only_name = args[i + 1]
       i = i + 2
     } else {
       i = i + 1
@@ -526,7 +698,26 @@ async fn cmd_reload(args : ArrayView[String]) -> Int32 {
     println("[moond] error: daemon is not running")
     return 1
   }
-  let req : @protocol.ReloadRequest = { name, wait_ms, }
+  if target.has_suffix(".json") {
+    let default_cwd = @env.current_dir().unwrap_or(".")
+    let reqs = match load_config_requests(target, default_cwd, "", only_name) {
+      Some(r) => r
+      None => return 1
+    }
+    let mut failed = 0
+    for item in reqs {
+      let req : @protocol.ReloadRequest = { name: item.name, wait_ms, }
+      let (ok, msg) = post_api(port, "/apps/reload", @json.ToJson::to_json(req))
+      if ok {
+        println("[moond] \{msg}")
+      } else {
+        println("[moond] error (\{item.name}): \{msg}")
+        failed = failed + 1
+      }
+    }
+    return if failed > 0 { 1 } else { 0 }
+  }
+  let req : @protocol.ReloadRequest = { name: target, wait_ms, }
   let (ok, msg) = post_api(port, "/apps/reload", @json.ToJson::to_json(req))
   if ok {
     println("[moond] \{msg}")
@@ -643,15 +834,47 @@ async fn cmd_simple_name_action(
   args : ArrayView[String],
 ) -> Int32 {
   if args.length() < 1 {
-    println("error: missing app name. Usage: moond \{action} <name>")
+    println(
+      "error: missing app name or config file. Usage: moond \{action} <name|config.json> [--only <name>]",
+    )
     return 1
+  }
+  let target = args[0]
+  let mut only_name = ""
+  let mut i = 1
+  while i < args.length() {
+    if args[i] == "--only" && i + 1 < args.length() {
+      only_name = args[i + 1]
+      i = i + 2
+    } else {
+      i = i + 1
+    }
   }
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
     println("[moond] error: daemon is not running")
     return 1
   }
-  let req : @protocol.NameRequest = { name: args[0], }
+  if target.has_suffix(".json") {
+    let default_cwd = @env.current_dir().unwrap_or(".")
+    let reqs = match load_config_requests(target, default_cwd, "", only_name) {
+      Some(r) => r
+      None => return 1
+    }
+    let mut failed = 0
+    for item in reqs {
+      let req : @protocol.NameRequest = { name: item.name, }
+      let (ok, msg) = post_api(port, path, @json.ToJson::to_json(req))
+      if ok {
+        println("[moond] \{msg}")
+      } else {
+        println("[moond] error (\{item.name}): \{msg}")
+        failed = failed + 1
+      }
+    }
+    return if failed > 0 { 1 } else { 0 }
+  }
+  let req : @protocol.NameRequest = { name: target, }
   let (ok, msg) = post_api(port, path, @json.ToJson::to_json(req))
   if ok {
     println("[moond] \{msg}")
@@ -858,6 +1081,7 @@ async fn main {
       0
     }
     "start" => cmd_start(exe_path, rest)
+    "apply" | "startOrReload" => cmd_apply(exe_path, rest)
     "ls" | "list" | "status" => cmd_ls(rest)
     "describe" | "desc" | "info" => cmd_describe(rest)
     "logs" => cmd_logs(rest)

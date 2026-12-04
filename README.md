@@ -13,7 +13,8 @@ Built on MoonBit's standard library `moonbitlang/core/async` and Native backend,
 - **Min-Uptime Reset & Exponential Backoff**: Supports `--min-uptime` (resets consecutive crash counter once stable), `--restart-delay`, and `--max-restarts`, with process-group cleanup on stop to avoid orphan child processes.
 - **Live Metrics & Ops Tooling**: `moond ls` reports per-worker RSS memory and uptime; supports `moond ls --json`, `moond describe <name>`, and `moond startup [systemd|launchd]` boot templates.
 - **Token-Authenticated Control Plane**: Generates a `0600` random Bearer token at `MOOND_HOME/token`; all local HTTP control endpoints (except `/health`) require `Authorization: Bearer <token>`.
-- **Declarative Config & State Recovery**: Batch-start apps via `moond start moond.json`, and persist/restore running apps with `moond save` and `moond resurrect`.
+- **Declarative Config Lifecycle & State Recovery**: Run `start`, `apply` (`startOrReload`), `reload`, `restart`, `stop`, and `delete` directly on `moond.json` with `--only <name>` and `--env <profile>` (`env_<profile>` overrides), plus `moond save` / `moond resurrect`.
+- **File Watching Auto-Reload (`--watch`)**: Watch files or directories (`--watch`, `--ignore-watch`, `--watch-delay`) and trigger debounced rolling reloads automatically when artifacts or code change.
 - **Incremental Log Follow & Runtime Rotation**: `moond logs <name> -f` tails logs incrementally by byte offset, with `moond flush [name]` and background copytruncate rotation at `--max-log-bytes`.
 
 ## Quick Start
@@ -86,7 +87,16 @@ $BIN startup systemd   # or launchd
 ```
 
 ```bash
-$BIN start moond.json
+# Start all apps or a single app with an environment profile
+$BIN start moond.json --only api --env production
+
+# Idempotent deploy: start missing apps, rolling-reload running ones (alias: startOrReload)
+$BIN apply moond.json --env production
+
+# Operate full lifecycle directly on config file
+$BIN reload moond.json --only api
+$BIN stop moond.json
+$BIN delete moond.json
 ```
 
 ### Environment Variables

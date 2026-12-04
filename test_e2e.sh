@@ -221,7 +221,69 @@ if [ -s "$MOOND_HOME/logs/cfg-a-0.out.log" ]; then
 fi
 echo "global flush verified"
 
-echo "=== 18. final kill ==="
+echo "=== 18. --watch file change auto-reload ==="
+WATCH_FILE="$ROOT_DIR/_build/test-watch-target.txt"
+echo "v1" > "$WATCH_FILE"
+"$BIN" start --name watchapp --watch "$WATCH_FILE" --watch-delay 150 -- /bin/sh -c "cat \"$WATCH_FILE\"; sleep 30"
+sleep 0.4
+"$BIN" logs watchapp | grep -q "v1"
+PID_BEFORE=$("$BIN" ls | awk '/^watchapp / {print $3}')
+echo "v2-updated" > "$WATCH_FILE"
+sleep 1.2
+"$BIN" logs watchapp | grep -q "v2-updated"
+PID_AFTER=$("$BIN" ls | awk '/^watchapp / {print $3}')
+if [ "$PID_BEFORE" = "$PID_AFTER" ] || [ -z "$PID_AFTER" ]; then
+  echo "FAIL: expected watchapp PID to change after file modification ($PID_BEFORE -> $PID_AFTER)"
+  exit 1
+fi
+"$BIN" delete watchapp
+rm -f "$WATCH_FILE"
+echo "--watch auto-reload verified ($PID_BEFORE -> $PID_AFTER)"
+
+echo "=== 19. config file lifecycle (start --only --env, apply/startOrReload, stop, reload, delete) ==="
+LIFECYCLE_CFG="$ROOT_DIR/_build/test-lifecycle-config.json"
+cat > "$LIFECYCLE_CFG" <<'EOF'
+{
+  "apps": [
+    {
+      "name": "lc-api",
+      "cmd": "/bin/sh",
+      "args": ["-c", "echo lc-api:$ENV_NAME; sleep 30"],
+      "env": { "ENV_NAME": "dev" },
+      "env_production": { "ENV_NAME": "prod" },
+      "instances": 1
+    },
+    {
+      "name": "lc-worker",
+      "cmd": "/bin/sh",
+      "args": ["-c", "echo lc-worker:$ENV_NAME; sleep 30"],
+      "env": { "ENV_NAME": "dev" },
+      "env_production": { "ENV_NAME": "prod" },
+      "instances": 1
+    }
+  ]
+}
+EOF
+"$BIN" start "$LIFECYCLE_CFG" --only lc-api --env production
+sleep 0.3
+"$BIN" logs lc-api | grep -q "lc-api:prod"
+if "$BIN" ls | grep -q "^lc-worker "; then
+  echo "FAIL: lc-worker should not have started with --only lc-api"
+  exit 1
+fi
+# apply (startOrReload) should reload lc-api and start missing lc-worker
+"$BIN" apply "$LIFECYCLE_CFG" --env production --wait 100
+sleep 0.3
+"$BIN" logs lc-worker | grep -q "lc-worker:prod"
+"$BIN" stop "$LIFECYCLE_CFG" --only lc-worker
+sleep 0.2
+"$BIN" ls | grep "^lc-worker " | grep -q "stopped"
+"$BIN" reload "$LIFECYCLE_CFG" --only lc-api --wait 100
+"$BIN" delete "$LIFECYCLE_CFG"
+rm -f "$LIFECYCLE_CFG"
+echo "config file lifecycle verified"
+
+echo "=== 20. final kill ==="
 "$BIN" kill
 sleep 0.3
 "$BIN" ls

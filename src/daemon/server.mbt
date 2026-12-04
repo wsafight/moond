@@ -302,6 +302,7 @@ pub async fn run_daemon(detach : Bool) -> Unit {
       group,
     }
     state.start_log_rotation_loop()
+    state.start_watch_loop()
     group.add_defer(async fn() nocancel {
       state.stop_all()
       server.close()

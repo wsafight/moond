@@ -14,6 +14,9 @@ pub const DEFAULT_MIN_UPTIME_MS : Int64 = 10_000L
 pub const DEFAULT_MAX_LOG_BYTES : Int64 = 10_485_760L
 
 ///|
+pub const DEFAULT_WATCH_DELAY_MS : Int32 = 500
+
+///|
 pub fn moond_home() -> String {
   match @env.get_env_var("MOOND_HOME") {
     Some(dir) if dir.length() > 0 => dir
@@ -111,6 +114,9 @@ pub(all) struct StartRequest {
   restart_delay_ms : Int32
   min_uptime_ms : Int64
   max_log_bytes : Int64
+  watch : Array[String]
+  ignore_watch : Array[String]
+  watch_delay_ms : Int32
 }
 
 ///|
@@ -166,6 +172,9 @@ pub(all) struct AppInfo {
   restart_delay_ms : Int32
   min_uptime_ms : Int64
   max_log_bytes : Int64
+  watch : Array[String]
+  ignore_watch : Array[String]
+  watch_delay_ms : Int32
   instances : Array[InstanceInfo]
 }
 
@@ -294,11 +303,34 @@ fn json_env_map_or(
 }
 
 ///|
+fn json_watch_paths(
+  obj : Map[String, Json],
+  default_target : String,
+) -> Array[String] {
+  match obj.get("watch") {
+    Some(True) => [default_target]
+    Some(String(s)) if s.length() > 0 => [s]
+    Some(Array(items)) => {
+      let res : Array[String] = []
+      for item in items {
+        match item {
+          String(s) if s.length() > 0 => res.push(s)
+          _ => ()
+        }
+      }
+      res
+    }
+    _ => []
+  }
+}
+
+///|
 /// Parse a declarative moond.json config file into StartRequest list.
-/// Supports optional fields with sensible defaults.
+/// Supports optional fields, watch configuration, and `env_<profile>` overrides.
 pub fn parse_config_json(
   text : String,
   default_cwd : String,
+  env_profile~ : String = "",
 ) -> Array[StartRequest] raise {
   let root = @json.parse(text)
   let apps_json : Array[Json] = match root {
@@ -320,12 +352,20 @@ pub fn parse_config_json(
           fail("app entry missing 'cmd'")
         }
         let resolved_name = if name.length() > 0 { name } else { cmd }
+        let cwd = json_str_or(obj, "cwd", default_cwd)
+        let env = json_env_map_or(obj, "env")
+        if env_profile.length() > 0 {
+          let profile_env = json_env_map_or(obj, "env_\{env_profile}")
+          for k, v in profile_env {
+            env[k] = v
+          }
+        }
         reqs.push({
           name: resolved_name,
           cmd,
           args: json_str_array_or(obj, "args"),
-          cwd: json_str_or(obj, "cwd", default_cwd),
-          env: json_env_map_or(obj, "env"),
+          cwd,
+          env,
           instances: json_int_or(obj, "instances", 1),
           max_restarts: json_int_or(obj, "max_restarts", DEFAULT_MAX_RESTARTS),
           restart_delay_ms: json_int_or(
@@ -342,6 +382,13 @@ pub fn parse_config_json(
             obj,
             "max_log_bytes",
             DEFAULT_MAX_LOG_BYTES,
+          ),
+          watch: json_watch_paths(obj, cwd),
+          ignore_watch: json_str_array_or(obj, "ignore_watch"),
+          watch_delay_ms: json_int_or(
+            obj,
+            "watch_delay_ms",
+            DEFAULT_WATCH_DELAY_MS,
           ),
         })
       }
