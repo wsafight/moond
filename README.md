@@ -10,12 +10,10 @@ Built on MoonBit's standard library `moonbitlang/core/async` and Native backend,
 
 - **Single-Binary Architecture**: One executable serves as both the CLI client and the detached background daemon (`moond daemon`), auto-spawned on first `moond start` with lock-file protection.
 - **Multi-Instance Supervision, Rolling Reload & Scaling**: Launch multiple workers with `-i <n>`, perform zero-downtime rolling updates with `moond reload <name>`, dynamically scale with `moond scale <name> <n>`, and automatically receive `MOOND_APP_NAME`, `MOOND_INSTANCE_ID`, and `MOOND_INSTANCES`.
-- **Min-Uptime Reset & Exponential Backoff**: Supports `--min-uptime` (resets consecutive crash counter once stable), `--restart-delay`, and `--max-restarts`, with process-group cleanup on stop to avoid orphan child processes.
-- **Live Metrics & Ops Tooling**: `moond ls` reports per-worker RSS memory and uptime; supports `moond ls --json`, `moond describe <name>`, and `moond startup [systemd|launchd]` boot templates.
-- **Token-Authenticated Control Plane**: Generates a `0600` random Bearer token at `MOOND_HOME/token`; all local HTTP control endpoints (except `/health`) require `Authorization: Bearer <token>`.
-- **Declarative Config Lifecycle & State Recovery**: Run `start`, `apply` (`startOrReload`), `reload`, `restart`, `stop`, and `delete` directly on `moond.json` with `--only <name>` and `--env <profile>` (`env_<profile>` overrides), plus `moond save` / `moond resurrect`.
-- **File Watching Auto-Reload (`--watch`)**: Watch files or directories (`--watch`, `--ignore-watch`, `--watch-delay`) and trigger debounced rolling reloads automatically when artifacts or code change.
-- **Incremental Log Follow & Runtime Rotation**: `moond logs <name> -f` tails logs incrementally by byte offset, with `moond flush [name]` and background copytruncate rotation at `--max-log-bytes`.
+- **Min-Uptime Reset, Memory Guard, Health Probes & Cron Restarts**: Supports `--min-uptime`, `--restart-delay`, `--max-restarts`, `--kill-timeout`, `--max-memory-restart` (e.g. `512M`), HTTP/TCP health probes (`--health-url` / `--health-tcp`) with readiness-aware rolling reloads, and 5-field `--cron-restart`.
+- **Live Metrics, `monit` TUI & Ops Tooling**: `moond ls` and `moond monit` display live per-worker CPU%, RSS memory, health status, and uptime; supports `moond ls --json`, `moond describe <name>`, `all` / `<name>:<id>` targets, and `moond startup [systemd|launchd]`.
+- **Declarative Config Hot-Update & State Recovery**: Run `start`, `apply` (`startOrReload` with live env/args/instances hot-update), `reload`, `restart`, `stop`, and `delete` directly on `moond.json` with `--only <name>` and `--env <profile>`, plus `moond save` / `moond resurrect`.
+- **Incremental Log Follow, Multi-Archive Rotation & Timestamps**: `moond logs <name> -f` tails logs incrementally by byte offset, with `moond flush [name|all]`, `--log-retain <n>`, `--merge-logs`, and `--time` line timestamps.
 
 ## Quick Start
 
@@ -39,9 +37,10 @@ BIN=./_build/native/debug/build/main/main.exe
 # Start 2 instances with custom env vars (auto-starts detached daemon)
 $BIN start --name demo -i 2 -e PORT=8080 -- /bin/sh -c 'echo "worker $MOOND_INSTANCE_ID/$MOOND_INSTANCES"; sleep 60'
 
-# List managed processes (table or JSON) & inspect details
+# List managed processes (table or JSON), live TUI monitor, & inspect details
 $BIN ls
 $BIN ls --json
+$BIN monit
 $BIN describe demo
 
 # Rolling reload & dynamic scaling

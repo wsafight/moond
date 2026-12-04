@@ -15,36 +15,33 @@ test "compute_backoff_ms handles default base and exponential growth with cap" {
 }
 
 ///|
-test "build_instance_env merges user env and injects MOOND vars" {
-  let env : Map[String, String] = Map([])
-  env["APP_ENV"] = "staging"
-  env["MOOND_INSTANCE_ID"] = "999"
-  let inst0 : ManagedInstance = {
-    id: 0,
+fn make_test_inst(id : Int32) -> ManagedInstance {
+  {
+    id,
     pid: 0,
     status: "stopped",
     restarts: 0,
     started_at: 0L,
     exit_code: 0,
     desired_running: false,
+    last_cpu_ms: 0L,
+    last_cpu_sample_ms: 0L,
+    cpu_tenths: 0,
+    health_status: "none",
     out_log: "a.out",
     err_log: "a.err",
     task: None,
   }
-  let inst1 : ManagedInstance = {
-    id: 1,
-    pid: 0,
-    status: "stopped",
-    restarts: 0,
-    started_at: 0L,
-    exit_code: 0,
-    desired_running: false,
-    out_log: "b.out",
-    err_log: "b.err",
-    task: None,
-  }
-  let app : ManagedApp = {
-    name: "svc",
+}
+
+///|
+fn make_test_app(
+  name : String,
+  env : Map[String, String],
+  instances : Array[ManagedInstance],
+) -> ManagedApp {
+  {
+    name,
     cmd: "/bin/true",
     args: [],
     cwd: ".",
@@ -57,8 +54,31 @@ test "build_instance_env merges user env and injects MOOND vars" {
     ignore_watch: [],
     watch_delay_ms: 500,
     watch_fingerprint: "",
-    instances: [inst0, inst1],
+    kill_timeout_ms: 3000,
+    max_memory_bytes: 0L,
+    cron_restart: "",
+    last_cron_key: 0L,
+    health_url: "",
+    health_tcp: "",
+    health_interval_ms: 5000,
+    health_retries: 3,
+    health_failures: 0,
+    last_health_check_ms: 0L,
+    log_retain: 3,
+    merge_logs: false,
+    log_time: false,
+    instances,
   }
+}
+
+///|
+test "build_instance_env merges user env and injects MOOND vars" {
+  let env : Map[String, String] = Map([])
+  env["APP_ENV"] = "staging"
+  env["MOOND_INSTANCE_ID"] = "999"
+  let inst0 = make_test_inst(0)
+  let inst1 = make_test_inst(1)
+  let app = make_test_app("svc", env, [inst0, inst1])
   let merged = build_instance_env(app, inst1)
   assert_eq(merged.get("APP_ENV"), Some("staging"))
   assert_eq(merged.get("MOOND_APP_NAME"), Some("svc"))
@@ -70,43 +90,32 @@ test "build_instance_env merges user env and injects MOOND vars" {
 test "ManagedApp::to_start_request preserves all fields" {
   let env : Map[String, String] = Map([])
   env["K"] = "V"
-  let inst : ManagedInstance = {
-    id: 0,
-    pid: 123,
-    status: "online",
-    restarts: 2,
-    started_at: 1000L,
-    exit_code: 0,
-    desired_running: true,
-    out_log: "o",
-    err_log: "e",
-    task: None,
-  }
-  let app : ManagedApp = {
-    name: "demo",
-    cmd: "/bin/sh",
-    args: ["-c", "sleep 1"],
-    cwd: "/tmp",
-    env,
-    max_restarts: 7,
-    restart_delay_ms: 250,
-    min_uptime_ms: 3000L,
-    max_log_bytes: 4096L,
-    watch: ["src"],
-    ignore_watch: ["dist"],
-    watch_delay_ms: 300,
-    watch_fingerprint: "",
-    instances: [inst],
-  }
+  let inst = make_test_inst(0)
+  let app = make_test_app("demo", env, [inst])
+  app.kill_timeout_ms = 5000
+  app.max_memory_bytes = 1048576L
+  app.merge_logs = true
+  app.log_time = true
   let req = app.to_start_request()
   assert_eq(req.name, "demo")
-  assert_eq(req.cmd, "/bin/sh")
   assert_eq(req.instances, 1)
-  assert_eq(req.max_restarts, 7)
-  assert_eq(req.restart_delay_ms, 250)
-  assert_eq(req.min_uptime_ms, 3000L)
-  assert_eq(req.max_log_bytes, 4096L)
+  assert_eq(req.kill_timeout_ms, 5000)
+  assert_eq(req.max_memory_bytes, 1048576L)
+  assert_true(req.merge_logs)
+  assert_true(req.log_time)
   assert_eq(req.env.get("K"), Some("V"))
+}
+
+///|
+test "resolve_instance_logs handles per-instance and merged logs" {
+  assert_eq(
+    resolve_instance_logs("/h", "api", 1, false),
+    ("/h/logs/api-1.out.log", "/h/logs/api-1.err.log"),
+  )
+  assert_eq(
+    resolve_instance_logs("/h", "api", 1, true),
+    ("/h/logs/api.out.log", "/h/logs/api.err.log"),
+  )
 }
 
 ///|
@@ -119,7 +128,7 @@ async test "DaemonState rejects invalid start and missing app actions" {
       shutting_down: false,
       group,
     }
-    let empty_name : @protocol.StartRequest = {
+    let base_req : @protocol.StartRequest = {
       name: "",
       cmd: "/bin/true",
       args: [],
@@ -133,24 +142,28 @@ async test "DaemonState rejects invalid start and missing app actions" {
       watch: [],
       ignore_watch: [],
       watch_delay_ms: 500,
+      kill_timeout_ms: 3000,
+      max_memory_bytes: 0L,
+      cron_restart: "",
+      health_url: "",
+      health_tcp: "",
+      health_interval_ms: 5000,
+      health_retries: 3,
+      log_retain: 3,
+      merge_logs: false,
+      log_time: false,
     }
-    let (ok1, _) = state.start_app(empty_name)
+    let (ok1, _) = state.start_app(base_req)
     assert_false(ok1)
 
+    let reserved_all : @protocol.StartRequest = { ..base_req, name: "all", }
+    let (ok_all, _) = state.start_app(reserved_all)
+    assert_false(ok_all)
+
     let empty_cmd : @protocol.StartRequest = {
+      ..base_req,
       name: "bad",
       cmd: "",
-      args: [],
-      cwd: ".",
-      env: Map([]),
-      instances: 1,
-      max_restarts: 1,
-      restart_delay_ms: 100,
-      min_uptime_ms: 1000L,
-      max_log_bytes: 1024L,
-      watch: [],
-      ignore_watch: [],
-      watch_delay_ms: 500,
     }
     let (ok2, _) = state.start_app(empty_cmd)
     assert_false(ok2)

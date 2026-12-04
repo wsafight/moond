@@ -84,6 +84,30 @@ async fn handle_request(
         }
       }
     }
+    (@http.Post, "/apps/apply") => {
+      let body = conn.read_all()
+      let parsed : Result[@protocol.StartRequest, Error] = Ok(
+        @protocol.parse_start_request(body),
+      ) catch {
+        e => Err(e)
+      }
+      match parsed {
+        Err(e) =>
+          send_api_resp(
+            conn,
+            400,
+            "Bad Request",
+            false,
+            "invalid apply request: \{e}",
+          )
+        Ok(apply_req) => {
+          let (ok, message) = state.apply_app(apply_req, 300)
+          let code = if ok { 200 } else { 400 }
+          let reason = if ok { "OK" } else { "Bad Request" }
+          send_api_resp(conn, code, reason, ok, message)
+        }
+      }
+    }
     (@http.Post, "/apps/stop") => {
       let body = conn.read_all()
       let parsed : Result[@protocol.NameRequest, Error] = Ok(
@@ -303,6 +327,9 @@ pub async fn run_daemon(detach : Bool) -> Unit {
     }
     state.start_log_rotation_loop()
     state.start_watch_loop()
+    state.start_metrics_and_guard_loop()
+    state.start_health_check_loop()
+    state.start_cron_loop()
     group.add_defer(async fn() nocancel {
       state.stop_all()
       server.close()

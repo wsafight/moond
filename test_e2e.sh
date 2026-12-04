@@ -283,7 +283,104 @@ sleep 0.2
 rm -f "$LIFECYCLE_CFG"
 echo "config file lifecycle verified"
 
-echo "=== 20. final kill ==="
+echo "=== 20. --time timestamped logs & --merge-logs ==="
+"$BIN" start --name logfeat -i 2 --merge-logs --time -- /bin/sh -c 'echo "hello-from-$MOOND_INSTANCE_ID"; sleep 30'
+sleep 0.4
+if [ ! -f "$MOOND_HOME/logs/logfeat.out.log" ]; then
+  echo "FAIL: expected merged log file logfeat.out.log"
+  exit 1
+fi
+LOGFEAT_OUT=$("$BIN" logs logfeat)
+echo "$LOGFEAT_OUT" | grep -qE '\[20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\] hello-from-'
+"$BIN" delete logfeat
+echo "--time and --merge-logs verified"
+
+echo "=== 21. apply hot-update (env & instances sync) ==="
+HOT_CFG="$ROOT_DIR/_build/test-hot-apply.json"
+cat > "$HOT_CFG" <<'EOF'
+{
+  "apps": [
+    {
+      "name": "hotapp",
+      "cmd": "/bin/sh",
+      "args": ["-c", "echo ver=$VER id=$MOOND_INSTANCE_ID; sleep 30"],
+      "env": { "VER": "1" },
+      "instances": 1
+    }
+  ]
+}
+EOF
+"$BIN" apply "$HOT_CFG"
+sleep 0.3
+"$BIN" logs hotapp | grep -q "ver=1"
+cat > "$HOT_CFG" <<'EOF'
+{
+  "apps": [
+    {
+      "name": "hotapp",
+      "cmd": "/bin/sh",
+      "args": ["-c", "echo ver=$VER id=$MOOND_INSTANCE_ID; sleep 30"],
+      "env": { "VER": "2" },
+      "instances": 2
+    }
+  ]
+}
+EOF
+"$BIN" apply "$HOT_CFG"
+sleep 0.4
+"$BIN" logs hotapp | grep -q "ver=2"
+HOT_CNT=$("$BIN" ls | grep -c "^hotapp ")
+if [ "$HOT_CNT" != "2" ]; then
+  echo "FAIL: expected 2 hotapp instances after apply hot-update, got $HOT_CNT"
+  exit 1
+fi
+"$BIN" delete hotapp
+rm -f "$HOT_CFG"
+echo "apply hot-update verified (VER 1->2, instances 1->2)"
+
+echo "=== 22. monit --once ==="
+MONIT_OUT=$("$BIN" monit --once)
+echo "$MONIT_OUT" | grep -q "moond monit"
+echo "$MONIT_OUT" | grep -q "Summary:"
+echo "$MONIT_OUT" | grep -q "HEALTH"
+echo "monit --once verified"
+
+echo "=== 23. --max-memory-restart guard ==="
+"$BIN" start --name memguard --max-memory-restart 1K -- /bin/sh -c 'sleep 30'
+sleep 2.2
+MEM_DESC=$("$BIN" describe memguard)
+echo "$MEM_DESC" | grep -q "max_memory:"
+echo "$MEM_DESC" | grep -qE "restarts=[1-9]"
+"$BIN" delete memguard
+echo "--max-memory-restart guard verified"
+
+echo "=== 24. --health-url probe ==="
+"$BIN" start --name healthapp --health-url "http://127.0.0.1:${MOOND_PORT}/health" --health-interval 500 -- /bin/sh -c 'sleep 30'
+sleep 1.4
+"$BIN" describe healthapp | grep -q "health=healthy"
+"$BIN" delete healthapp
+echo "--health-url probe verified"
+
+echo "=== 25. single instance target (name:id) & all shortcut ==="
+"$BIN" scale envdemo 2
+sleep 0.3
+"$BIN" stop envdemo:0
+sleep 0.2
+"$BIN" ls | grep "^envdemo " | grep " 0 " | grep -q "stopped"
+"$BIN" ls | grep "^envdemo " | grep " 1 " | grep -q "online"
+"$BIN" restart envdemo:0
+sleep 0.3
+"$BIN" ls | grep "^envdemo " | grep " 0 " | grep -q "online"
+"$BIN" stop all
+sleep 0.2
+"$BIN" restart all
+sleep 0.3
+"$BIN" delete all
+sleep 0.2
+"$BIN" ls | grep -q "No apps running"
+echo "single instance (name:id) and all shortcut verified"
+
+echo "=== 26. final kill ==="
 "$BIN" kill
 sleep 0.3
 "$BIN" ls

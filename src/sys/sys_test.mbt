@@ -38,3 +38,15 @@ test "platform_name returns recognized os name" {
     name == "macos" || name == "linux" || name == "windows" || name == "unix",
   )
 }
+
+///|
+test "local_time_part and local_timestamp return valid local time" {
+  let year = @sys.local_time_part(0)
+  let month = @sys.local_time_part(1)
+  let day = @sys.local_time_part(2)
+  assert_true(year >= 2020)
+  assert_true(month >= 1 && month <= 12)
+  assert_true(day >= 1 && day <= 31)
+  let ts = @sys.local_timestamp()
+  assert_eq(ts.length(), 19)
+}

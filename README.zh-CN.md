@@ -10,12 +10,10 @@
 
 - **单二进制架构**：同一个二进制同时承担 CLI 客户端与后台守护进程（`moond daemon`），执行 `moond start` 时自动脱离终端拉起后台守护进程。
 - **多实例托管、滚动重启与动态扩缩容**：支持 `-i <n>`、`moond reload <name>` 逐实例零停机滚动重启、`moond scale <name> <n>` 动态扩缩容，并自动注入 `MOOND_APP_NAME`、`MOOND_INSTANCE_ID`、`MOOND_INSTANCES`。
-- **稳定时长与指数退避重启**：支持 `--min-uptime`（稳定运行满阈值后清零连续崩溃计数）、`--restart-delay` 与 `--max-restarts`，停止时按进程组清理防止孤儿子进程残留。
-- **实时指标与运维输出**：`moond ls` 展示每个实例的 RSS 内存与累计 CPU 时间，支持 `moond ls --json` 机器可读输出、`moond describe <name>` 详情查询与 `moond startup`（`systemd` / `launchd` 开机自启模板）。
-- **控制面 Token 鉴权**：Daemon 启动时在 `MOOND_HOME/token` 生成 `0600` 权限随机令牌，所有控制面 API 均强制校验 `Authorization: Bearer <token>`。
-- **声明式配置全生命周期与状态持久化**：支持对 `moond.json` 直接执行 `start` / `apply`（`startOrReload`）/ `reload` / `restart` / `stop` / `delete`，支持 `--only <name>` 与 `--env <profile>`（合并 `env_<profile>`），并提供 `save` / `resurrect`。
-- **文件变化监听自动重载（`--watch`）**：支持 `--watch`、`--ignore-watch`、`--watch-delay` 监听二进制或目录变更，防抖后自动触发滚动重启。
-- **增量日志追踪与运行时轮转**：`moond logs <name> -f` 按字节偏移增量读取，支持 `moond flush [name]` 与后台定期检查 `--max-log-bytes` 自动拷贝截断轮转（`.1`）。
+- **生产级自愈与守卫**：支持 `--min-uptime`、`--restart-delay`、`--max-restarts`、`--kill-timeout`、`--max-memory-restart`（如 `512M` 内存超限自动重启）、HTTP/TCP 健康探针（`--health-url` / `--health-tcp`，滚动重启就绪等待 + 异常自动自愈）以及 5 字段 `--cron-restart` 定时重启。
+- **实时监控面板与运维输出**：`moond ls` 与 `moond monit` 实时展示每个实例的 CPU%、RSS 内存与健康状态，支持 `ls --json`、`describe <name>`、`all` / `<name>:<id>` 快捷操作与 `startup [systemd|launchd]`。
+- **声明式配置热更新与状态持久化**：支持对 `moond.json` 直接执行 `start` / `apply`（`startOrReload`，自动同步变更的 `env`/`args`/`instances` 并滚动生效）/ `reload` / `restart` / `stop` / `delete`，支持 `--only` 与 `--env`。
+- **日志增强与自动轮转**：支持增量 `logs -f`、`flush [name|all]`、`--log-retain <n>` 多份归档、`--merge-logs` 合并日志与 `--time` 行级时间戳。
 
 ## 快速开始
 
@@ -39,9 +37,10 @@ BIN=./_build/native/debug/build/main/main.exe
 # 启动 2 个实例并传入环境变量（会自动拉起后台 daemon）
 $BIN start --name demo -i 2 -e PORT=8080 -- /bin/sh -c 'echo "worker $MOOND_INSTANCE_ID/$MOOND_INSTANCES"; sleep 60'
 
-# 查看所有托管进程（支持 --json）与单应用详情
+# 查看所有托管进程（支持 --json）、实时监控面板与单应用详情
 $BIN ls
 $BIN ls --json
+$BIN monit
 $BIN describe demo
 
 # 零停机滚动重启 & 动态扩缩容

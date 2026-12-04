@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <moonbit.h>
 
 #ifdef _WIN32
@@ -188,3 +189,24 @@ int32_t moond_platform(void) {
 }
 
 #endif
+
+MOONBIT_FFI_EXPORT
+int32_t moond_local_time_part(int32_t kind) {
+  time_t now = time(NULL);
+  struct tm t;
+#ifdef _WIN32
+  localtime_s(&t, &now);
+#else
+  localtime_r(&now, &t);
+#endif
+  switch (kind) {
+    case 0: return (int32_t)(t.tm_year + 1900);
+    case 1: return (int32_t)(t.tm_mon + 1);
+    case 2: return (int32_t)t.tm_mday;
+    case 3: return (int32_t)t.tm_hour;
+    case 4: return (int32_t)t.tm_min;
+    case 5: return (int32_t)t.tm_sec;
+    case 6: return (int32_t)t.tm_wday;
+    default: return 0;
+  }
+}

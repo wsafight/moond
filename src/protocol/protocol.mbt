@@ -17,6 +17,18 @@ pub const DEFAULT_MAX_LOG_BYTES : Int64 = 10_485_760L
 pub const DEFAULT_WATCH_DELAY_MS : Int32 = 500
 
 ///|
+pub const DEFAULT_KILL_TIMEOUT_MS : Int32 = 3000
+
+///|
+pub const DEFAULT_LOG_RETAIN : Int32 = 3
+
+///|
+pub const DEFAULT_HEALTH_INTERVAL_MS : Int32 = 5000
+
+///|
+pub const DEFAULT_HEALTH_RETRIES : Int32 = 3
+
+///|
 pub fn moond_home() -> String {
   match @env.get_env_var("MOOND_HOME") {
     Some(dir) if dir.length() > 0 => dir
@@ -75,6 +87,16 @@ pub fn err_log_path(home : String, name : String, idx : Int32) -> String {
 }
 
 ///|
+pub fn merged_out_log_path(home : String, name : String) -> String {
+  "\{home}/logs/\{name}.out.log"
+}
+
+///|
+pub fn merged_err_log_path(home : String, name : String) -> String {
+  "\{home}/logs/\{name}.err.log"
+}
+
+///|
 pub fn daemon_base_url(port : Int32) -> String {
   "http://127.0.0.1:\{port}"
 }
@@ -117,6 +139,16 @@ pub(all) struct StartRequest {
   watch : Array[String]
   ignore_watch : Array[String]
   watch_delay_ms : Int32
+  kill_timeout_ms : Int32
+  max_memory_bytes : Int64
+  cron_restart : String
+  health_url : String
+  health_tcp : String
+  health_interval_ms : Int32
+  health_retries : Int32
+  log_retain : Int32
+  merge_logs : Bool
+  log_time : Bool
 }
 
 ///|
@@ -156,6 +188,8 @@ pub(all) struct InstanceInfo {
   exit_code : Int32
   rss_bytes : Int64
   cpu_ms : Int64
+  cpu_tenths : Int32
+  health_status : String
   out_log : String
   err_log : String
 }
@@ -175,6 +209,16 @@ pub(all) struct AppInfo {
   watch : Array[String]
   ignore_watch : Array[String]
   watch_delay_ms : Int32
+  kill_timeout_ms : Int32
+  max_memory_bytes : Int64
+  cron_restart : String
+  health_url : String
+  health_tcp : String
+  health_interval_ms : Int32
+  health_retries : Int32
+  log_retain : Int32
+  merge_logs : Bool
+  log_time : Bool
   instances : Array[InstanceInfo]
 }
 
@@ -303,6 +347,157 @@ fn json_env_map_or(
 }
 
 ///|
+fn json_bool_or(obj : Map[String, Json], key : String, default : Bool) -> Bool {
+  match obj.get(key) {
+    Some(True) => true
+    Some(False) => false
+    _ => default
+  }
+}
+
+///|
+/// Parse human-readable memory size like "512M", "512MB", "1G", "256K", or raw bytes.
+pub fn parse_memory_bytes(raw : String) -> Int64? {
+  let s = raw.trim().to_owned()
+  if s.length() == 0 {
+    return None
+  }
+  let upper = s.to_upper()
+  let (num_str, mult) : (String, Int64) = if upper.has_suffix("GB") {
+    (upper[:upper.length() - 2].to_owned(), 1024L * 1024L * 1024L)
+  } else if upper.has_suffix("G") {
+    (upper[:upper.length() - 1].to_owned(), 1024L * 1024L * 1024L)
+  } else if upper.has_suffix("MB") {
+    (upper[:upper.length() - 2].to_owned(), 1024L * 1024L)
+  } else if upper.has_suffix("M") {
+    (upper[:upper.length() - 1].to_owned(), 1024L * 1024L)
+  } else if upper.has_suffix("KB") {
+    (upper[:upper.length() - 2].to_owned(), 1024L)
+  } else if upper.has_suffix("K") {
+    (upper[:upper.length() - 1].to_owned(), 1024L)
+  } else if upper.has_suffix("B") {
+    (upper[:upper.length() - 1].to_owned(), 1L)
+  } else {
+    (upper, 1L)
+  }
+  let n = @string.parse_int64(num_str.trim().to_owned()) catch {
+    _ => return None
+  }
+  if n <= 0L {
+    None
+  } else {
+    Some(n * mult)
+  }
+}
+
+///|
+/// Parse target selector such as "api", "all", or "api:0" into (app_name, optional_instance_id).
+pub fn parse_target(target : String) -> (String, Int32?) {
+  match target.rev_find(":") {
+    Some(idx) if idx > 0 && idx + 1 < target.length() => {
+      let id_part = target[idx + 1:].to_owned()
+      let parsed_id : Int32? = Some(@string.parse_int(id_part)) catch {
+        _ => None
+      }
+      match parsed_id {
+        Some(id) if id >= 0 => (target[:idx].to_owned(), Some(id))
+        _ => (target, None)
+      }
+    }
+    _ => (target, None)
+  }
+}
+
+///|
+fn cron_field_matches(field : String, value : Int32) -> Bool {
+  if field == "*" {
+    return true
+  }
+  for part_view in field.split(",") {
+    let part = part_view.to_owned().trim().to_owned()
+    if part.length() == 0 {
+      continue
+    }
+    let (range_part, step) : (String, Int32) = match part.find("/") {
+      Some(slash_idx) => {
+        let step_str = part[slash_idx + 1:].to_owned()
+        let parsed_step = @string.parse_int(step_str) catch { _ => 0 }
+        if parsed_step <= 0 {
+          continue
+        }
+        (part[:slash_idx].to_owned(), parsed_step)
+      }
+      None => (part, 1)
+    }
+    if range_part == "*" {
+      if value % step == 0 {
+        return true
+      }
+      continue
+    }
+    match range_part.find("-") {
+      Some(dash_idx) => {
+        let lo = @string.parse_int(range_part[:dash_idx].to_owned()) catch {
+          _ => continue
+        }
+        let hi = @string.parse_int(range_part[dash_idx + 1:].to_owned()) catch {
+          _ => continue
+        }
+        if value >= lo && value <= hi && (value - lo) % step == 0 {
+          return true
+        }
+      }
+      None => {
+        let exact = @string.parse_int(range_part) catch { _ => continue }
+        if exact == value {
+          return true
+        }
+      }
+    }
+  }
+  false
+}
+
+///|
+/// Match a standard 5-field cron expression ("min hour dom month dow").
+pub fn cron_matches(
+  expr : String,
+  minute : Int32,
+  hour : Int32,
+  dom : Int32,
+  month : Int32,
+  dow : Int32,
+) -> Bool {
+  let parts : Array[String] = []
+  for tok in expr.trim().to_owned().split(" ") {
+    let s = tok.to_owned().trim().to_owned()
+    if s.length() > 0 {
+      parts.push(s)
+    }
+  }
+  if parts.length() != 5 {
+    return false
+  }
+  cron_field_matches(parts[0], minute) &&
+  cron_field_matches(parts[1], hour) &&
+  cron_field_matches(parts[2], dom) &&
+  cron_field_matches(parts[3], month) &&
+  (
+    cron_field_matches(parts[4], dow) ||
+    (dow == 0 && cron_field_matches(parts[4], 7))
+  )
+}
+
+///|
+fn json_memory_bytes_or(obj : Map[String, Json], key : String) -> Int64 {
+  match obj.get(key) {
+    Some(String(s)) => parse_memory_bytes(s).unwrap_or(0L)
+    Some(Number(n, ..)) => if n > 0.0 { n.to_int64() } else { 0L }
+    _ => 0L
+  }
+}
+
+///|
 fn json_watch_paths(
   obj : Map[String, Json],
   default_target : String,
@@ -389,6 +584,39 @@ pub fn parse_config_json(
             obj,
             "watch_delay_ms",
             DEFAULT_WATCH_DELAY_MS,
+          ),
+          kill_timeout_ms: json_int_or(
+            obj,
+            "kill_timeout_ms",
+            DEFAULT_KILL_TIMEOUT_MS,
+          ),
+          max_memory_bytes: {
+            let m = json_memory_bytes_or(obj, "max_memory_restart")
+            if m > 0L {
+              m
+            } else {
+              json_memory_bytes_or(obj, "max_memory_bytes")
+            }
+          },
+          cron_restart: json_str_or(obj, "cron_restart", ""),
+          health_url: json_str_or(obj, "health_url", ""),
+          health_tcp: json_str_or(obj, "health_tcp", ""),
+          health_interval_ms: json_int_or(
+            obj,
+            "health_interval_ms",
+            DEFAULT_HEALTH_INTERVAL_MS,
+          ),
+          health_retries: json_int_or(
+            obj,
+            "health_retries",
+            DEFAULT_HEALTH_RETRIES,
+          ),
+          log_retain: json_int_or(obj, "log_retain", DEFAULT_LOG_RETAIN),
+          merge_logs: json_bool_or(obj, "merge_logs", false),
+          log_time: json_bool_or(
+            obj,
+            "log_time",
+            json_bool_or(obj, "time", false),
           ),
         })
       }

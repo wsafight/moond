@@ -14,17 +14,18 @@ fn print_help() -> Unit {
       #|  moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]
       #|                                               Start missing apps, reload existing (alias: startOrReload)
       #|  moond ls [--json]                            List managed apps and instances
+      #|  moond monit [--once]                         Live terminal monitor (CPU%, RSS, health)
       #|  moond describe <name>                        Show detailed config and metrics
       #|  moond logs <name> [-n <lines>] [--err] [-f]  Show or follow app logs
-      #|  moond flush [name]                           Truncate logs for one or all apps
-      #|  moond stop <name|config.json> [--only <name>]
-      #|                                               Gracefully stop app(s)
-      #|  moond restart <name|config.json> [--only <name>]
-      #|                                               Restart app(s)
-      #|  moond reload <name|config.json> [--only <name>] [--wait <ms>]
+      #|  moond flush [name|all]                       Truncate logs for one or all apps
+      #|  moond stop <name|name:id|all|config.json> [--only <name>]
+      #|                                               Gracefully stop app(s) or instance
+      #|  moond restart <name|name:id|all|config.json> [--only <name>]
+      #|                                               Restart app(s) or instance
+      #|  moond reload <name|name:id|all|config.json> [--only <name>] [--wait <ms>]
       #|                                               Zero-downtime rolling reload
       #|  moond scale <name> <instances>               Dynamically scale instance count
-      #|  moond delete <name|config.json> [--only <name>]
+      #|  moond delete <name|all|config.json> [--only <name>]
       #|                                               Stop and remove app(s)
       #|  moond save                                   Save running app list to state.json
       #|  moond resurrect                              Restore apps from state.json
@@ -43,6 +44,16 @@ fn print_help() -> Unit {
       #|  --restart-delay <ms>       Base backoff delay in ms (default: 1000)
       #|  --min-uptime <ms>          Uptime to reset crash counter (default: 10000)
       #|  --max-log-bytes <bytes>    Rotate log when >= bytes (default: 10485760)
+      #|  --log-retain <count>       Rotated log backups to keep (default: 3)
+      #|  --merge-logs               Merge stdout/stderr logs across instances
+      #|  --time                     Prefix each log line with local timestamp
+      #|  --kill-timeout <ms>        Graceful SIGTERM timeout in ms (default: 3000)
+      #|  --max-memory-restart <sz>  Auto-restart when RSS exceeds size (e.g. 512M, 1G)
+      #|  --cron-restart <expr>      5-field cron schedule for periodic rolling reload
+      #|  --health-url <url>         HTTP GET health check probe URL
+      #|  --health-tcp <host:port>   TCP connect health check probe address
+      #|  --health-interval <ms>     Health check interval in ms (default: 5000)
+      #|  --health-retries <count>   Consecutive failures before reload (default: 3)
       #|  --watch [path]             Watch file/dir changes and auto-reload (repeatable)
       #|  --ignore-watch <pattern>   Ignore matching watch paths (repeatable)
       #|  --watch-delay <ms>         Debounce delay before auto-reload (default: 500)
@@ -337,23 +348,10 @@ async fn cmd_apply(exe_path : String, args : ArrayView[String]) -> Int32 {
     println("error: failed to start moond daemon on port \{port}")
     return 1
   }
-  let existing : Map[String, Bool] = Map([])
-  let url = "\{@protocol.daemon_base_url(port)}/apps"
-  let headers = read_auth_headers()
-  let (_, body) = @http.get(url, headers~)
-  let resp : @protocol.AppsResponse = @json.from_json(body.json())
-  for app in resp.apps {
-    existing[app.name] = true
-  }
+  ignore(wait_ms)
   let mut failed = 0
   for req in reqs {
-    let (ok, msg) = match existing.get(req.name) {
-      Some(_) => {
-        let r : @protocol.ReloadRequest = { name: req.name, wait_ms, }
-        post_api(port, "/apps/reload", @json.ToJson::to_json(r))
-      }
-      None => post_api(port, "/apps/start", @json.ToJson::to_json(req))
-    }
+    let (ok, msg) = post_api(port, "/apps/apply", @json.ToJson::to_json(req))
     if ok {
       println("[moond] \{msg}")
     } else {
@@ -384,6 +382,16 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
   let ignore_watch : Array[String] = []
   let mut watch_delay_ms = @protocol.DEFAULT_WATCH_DELAY_MS
   let mut watch_flag_without_path = false
+  let mut kill_timeout_ms = @protocol.DEFAULT_KILL_TIMEOUT_MS
+  let mut max_memory_bytes : Int64 = 0L
+  let mut cron_restart = ""
+  let mut health_url = ""
+  let mut health_tcp = ""
+  let mut health_interval_ms = @protocol.DEFAULT_HEALTH_INTERVAL_MS
+  let mut health_retries = @protocol.DEFAULT_HEALTH_RETRIES
+  let mut log_retain = @protocol.DEFAULT_LOG_RETAIN
+  let mut merge_logs = false
+  let mut log_time = false
   let cmd_parts : Array[String] = []
   let mut passthrough = false
   let mut i = 0
@@ -453,6 +461,52 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         _ => @protocol.DEFAULT_WATCH_DELAY_MS
       }
       i = i + 2
+    } else if arg == "--kill-timeout" && i + 1 < args.length() {
+      kill_timeout_ms = @string.parse_int(args[i + 1]) catch {
+        _ => @protocol.DEFAULT_KILL_TIMEOUT_MS
+      }
+      i = i + 2
+    } else if arg == "--max-memory-restart" && i + 1 < args.length() {
+      match @protocol.parse_memory_bytes(args[i + 1]) {
+        Some(bytes) => max_memory_bytes = bytes
+        None => {
+          println(
+            "[moond] error: invalid --max-memory-restart value '\{args[i + 1]}'",
+          )
+          return 1
+        }
+      }
+      i = i + 2
+    } else if arg == "--cron-restart" && i + 1 < args.length() {
+      cron_restart = args[i + 1]
+      i = i + 2
+    } else if arg == "--health-url" && i + 1 < args.length() {
+      health_url = args[i + 1]
+      i = i + 2
+    } else if arg == "--health-tcp" && i + 1 < args.length() {
+      health_tcp = args[i + 1]
+      i = i + 2
+    } else if arg == "--health-interval" && i + 1 < args.length() {
+      health_interval_ms = @string.parse_int(args[i + 1]) catch {
+        _ => @protocol.DEFAULT_HEALTH_INTERVAL_MS
+      }
+      i = i + 2
+    } else if arg == "--health-retries" && i + 1 < args.length() {
+      health_retries = @string.parse_int(args[i + 1]) catch {
+        _ => @protocol.DEFAULT_HEALTH_RETRIES
+      }
+      i = i + 2
+    } else if arg == "--log-retain" && i + 1 < args.length() {
+      log_retain = @string.parse_int(args[i + 1]) catch {
+        _ => @protocol.DEFAULT_LOG_RETAIN
+      }
+      i = i + 2
+    } else if arg == "--merge-logs" {
+      merge_logs = true
+      i = i + 1
+    } else if arg == "--time" {
+      log_time = true
+      i = i + 1
     } else {
       cmd_parts.push(arg)
       i = i + 1
@@ -503,6 +557,16 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     watch,
     ignore_watch,
     watch_delay_ms,
+    kill_timeout_ms,
+    max_memory_bytes,
+    cron_restart,
+    health_url,
+    health_tcp,
+    health_interval_ms,
+    health_retries,
+    log_retain,
+    merge_logs,
+    log_time,
   }
   let (ok, msg) = post_api(port, "/apps/start", @json.ToJson::to_json(req))
   if ok {
@@ -551,6 +615,16 @@ fn format_cpu(cpu_ms : Int64) -> String {
 }
 
 ///|
+fn format_cpu_pct(tenths : Int32, status : String) -> String {
+  if status != "online" {
+    return "-"
+  }
+  let whole = tenths / 10
+  let frac = tenths % 10
+  "\{whole}.\{frac}%"
+}
+
+///|
 async fn cmd_ls(args : ArrayView[String]) -> Int32 {
   let mut as_json = false
   for arg in args {
@@ -585,7 +659,7 @@ async fn cmd_ls(args : ArrayView[String]) -> Int32 {
     return 0
   }
   println(
-    "\{pad_right("NAME", 16)} \{pad_right("ID", 3)} \{pad_right("PID", 7)} \{pad_right("STATUS", 11)} \{pad_right("RESTARTS", 8)} \{pad_right("UPTIME", 8)} \{pad_right("MEM", 9)} CMD",
+    "\{pad_right("NAME", 16)} \{pad_right("ID", 3)} \{pad_right("PID", 7)} \{pad_right("STATUS", 11)} \{pad_right("RESTARTS", 8)} \{pad_right("UPTIME", 8)} \{pad_right("CPU", 7)} \{pad_right("MEM", 9)} CMD",
   )
   for app in resp.apps {
     let full_cmd = if app.args.length() == 0 {
@@ -602,12 +676,92 @@ async fn cmd_ls(args : ArrayView[String]) -> Int32 {
     for inst in app.instances {
       let pid_str = if inst.pid > 0 { "\{inst.pid}" } else { "-" }
       let uptime = format_uptime(resp.now_ms, inst.started_at, inst.status)
+      let cpu = format_cpu_pct(inst.cpu_tenths, inst.status)
       let mem = format_memory(inst.rss_bytes)
       println(
-        "\{pad_right(app.name, 16)} \{pad_right("\{inst.id}", 3)} \{pad_right(pid_str, 7)} \{pad_right(inst.status, 11)} \{pad_right("\{inst.restarts}", 8)} \{pad_right(uptime, 8)} \{pad_right(mem, 9)} \{full_cmd}",
+        "\{pad_right(app.name, 16)} \{pad_right("\{inst.id}", 3)} \{pad_right(pid_str, 7)} \{pad_right(inst.status, 11)} \{pad_right("\{inst.restarts}", 8)} \{pad_right(uptime, 8)} \{pad_right(cpu, 7)} \{pad_right(mem, 9)} \{full_cmd}",
       )
     }
   }
+  0
+}
+
+///|
+async fn cmd_monit(args : ArrayView[String]) -> Int32 {
+  let mut once = false
+  for arg in args {
+    if arg == "--once" {
+      once = true
+    }
+  }
+  let port = @protocol.moond_port()
+  if !is_daemon_online(port) {
+    println("moond daemon is not running.")
+    return 1
+  }
+  @signal.set_global_cancellation_signals([@signal.SIGINT, @signal.SIGTERM])
+  ignore(
+    @async.handle_cancellation(async fn() {
+      while true {
+        let url = "\{@protocol.daemon_base_url(port)}/apps"
+        let headers = read_auth_headers()
+        let (hdr, body) = @http.get(url, headers~)
+        if hdr.code != 200 {
+          println("[moond] error: daemon returned status \{hdr.code}")
+          return
+        }
+        let resp : @protocol.AppsResponse = @json.from_json(body.json())
+        let mut total_inst = 0
+        let mut online_inst = 0
+        let mut total_rss = 0L
+        let mut total_cpu_tenths = 0
+        for app in resp.apps {
+          for inst in app.instances {
+            total_inst = total_inst + 1
+            if inst.status == "online" {
+              online_inst = online_inst + 1
+              total_rss = total_rss + inst.rss_bytes
+              total_cpu_tenths = total_cpu_tenths + inst.cpu_tenths
+            }
+          }
+        }
+        if !once {
+          println("\u{001b}[2J\u{001b}[H")
+        }
+        println(
+          "moond monit (v\{VERSION}) | daemon pid=\{resp.daemon_pid} | \{@sys.local_timestamp()} | Ctrl+C to exit",
+        )
+        println(
+          "Summary: apps=\{resp.apps.length()}  instances=\{online_inst}/\{total_inst} online  total_cpu=\{format_cpu_pct(total_cpu_tenths, "online")}  total_mem=\{format_memory(total_rss)}",
+        )
+        println(
+          "------------------------------------------------------------------------------------------",
+        )
+        println(
+          "\{pad_right("NAME", 16)} \{pad_right("ID", 3)} \{pad_right("PID", 7)} \{pad_right("STATUS", 11)} \{pad_right("HEALTH", 10)} \{pad_right("CPU", 7)} \{pad_right("MEM", 9)} \{pad_right("RESTARTS", 8)} UPTIME",
+        )
+        for app in resp.apps {
+          for inst in app.instances {
+            let pid_str = if inst.pid > 0 { "\{inst.pid}" } else { "-" }
+            let uptime = format_uptime(
+              resp.now_ms,
+              inst.started_at,
+              inst.status,
+            )
+            let cpu = format_cpu_pct(inst.cpu_tenths, inst.status)
+            let mem = format_memory(inst.rss_bytes)
+            println(
+              "\{pad_right(app.name, 16)} \{pad_right("\{inst.id}", 3)} \{pad_right(pid_str, 7)} \{pad_right(inst.status, 11)} \{pad_right(inst.health_status, 10)} \{pad_right(cpu, 7)} \{pad_right(mem, 9)} \{pad_right("\{inst.restarts}", 8)} \{uptime}",
+            )
+          }
+        }
+        if once {
+          return
+        }
+        @async.sleep(1000)
+      }
+    }),
+  )
   0
 }
 
@@ -643,7 +797,26 @@ async fn cmd_describe(args : ArrayView[String]) -> Int32 {
       println("  max_restarts:   \{app.max_restarts}")
       println("  restart_delay:  \{app.restart_delay_ms}ms")
       println("  min_uptime:     \{app.min_uptime_ms}ms")
-      println("  max_log_bytes:  \{app.max_log_bytes}")
+      println("  kill_timeout:   \{app.kill_timeout_ms}ms")
+      println(
+        "  max_log_bytes:  \{app.max_log_bytes} (retain=\{app.log_retain}, merge=\{app.merge_logs}, time=\{app.log_time})",
+      )
+      if app.max_memory_bytes > 0L {
+        println("  max_memory:     \{format_memory(app.max_memory_bytes)}")
+      }
+      if app.cron_restart.length() > 0 {
+        println("  cron_restart:   \{app.cron_restart}")
+      }
+      if app.health_url.length() > 0 || app.health_tcp.length() > 0 {
+        let probe = if app.health_url.length() > 0 {
+          app.health_url
+        } else {
+          "tcp://\{app.health_tcp}"
+        }
+        println(
+          "  health_probe:   \{probe} (interval=\{app.health_interval_ms}ms, retries=\{app.health_retries})",
+        )
+      }
       if app.watch.length() > 0 {
         println(
           "  watch:          \{@json.ToJson::to_json(app.watch).stringify()} (delay=\{app.watch_delay_ms}ms)",
@@ -658,7 +831,7 @@ async fn cmd_describe(args : ArrayView[String]) -> Int32 {
       for inst in app.instances {
         let uptime = format_uptime(resp.now_ms, inst.started_at, inst.status)
         println(
-          "  - [\{inst.id}] status=\{inst.status} pid=\{inst.pid} mem=\{format_memory(inst.rss_bytes)} cpu=\{format_cpu(inst.cpu_ms)} uptime=\{uptime} restarts=\{inst.restarts} exit_code=\{inst.exit_code}",
+          "  - [\{inst.id}] status=\{inst.status} health=\{inst.health_status} pid=\{inst.pid} cpu=\{format_cpu_pct(inst.cpu_tenths, inst.status)} (\{format_cpu(inst.cpu_ms)}) mem=\{format_memory(inst.rss_bytes)} uptime=\{uptime} restarts=\{inst.restarts} exit_code=\{inst.exit_code}",
         )
         println("        out_log: \{inst.out_log}")
         println("        err_log: \{inst.err_log}")
@@ -969,6 +1142,26 @@ async fn cmd_logs(args : ArrayView[String]) -> Int32 {
   let home = @protocol.moond_home()
   let paths : Array[String] = []
   let offsets : Array[Int64] = []
+  let merged_path = if use_err {
+    @protocol.merged_err_log_path(home, name)
+  } else {
+    @protocol.merged_out_log_path(home, name)
+  }
+  if @fs.exists(merged_path) {
+    paths.push(merged_path)
+    let file_sz = @fs.file_size(merged_path) catch { _ => 0L }
+    offsets.push(file_sz)
+    let lines = @fs.read_lines(merged_path)
+    let start = if lines.length() > lines_limit {
+      lines.length() - lines_limit
+    } else {
+      0
+    }
+    println("==> \{merged_path} <==")
+    for j = start; j < lines.length(); j = j + 1 {
+      println(lines[j])
+    }
+  }
   let mut idx : Int32 = 0
   while idx < 64 {
     let path = if use_err {
@@ -1083,6 +1276,7 @@ async fn main {
     "start" => cmd_start(exe_path, rest)
     "apply" | "startOrReload" => cmd_apply(exe_path, rest)
     "ls" | "list" | "status" => cmd_ls(rest)
+    "monit" | "top" => cmd_monit(rest)
     "describe" | "desc" | "info" => cmd_describe(rest)
     "logs" => cmd_logs(rest)
     "flush" => cmd_flush(rest)

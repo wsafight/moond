@@ -44,6 +44,16 @@ test "request structs round-trip through JSON parsers" {
     watch: ["src"],
     ignore_watch: ["logs"],
     watch_delay_ms: 250,
+    kill_timeout_ms: 5000,
+    max_memory_bytes: 536_870_912L,
+    cron_restart: "0 4 * * *",
+    health_url: "http://127.0.0.1:8080/health",
+    health_tcp: "",
+    health_interval_ms: 3000,
+    health_retries: 2,
+    log_retain: 5,
+    merge_logs: true,
+    log_time: true,
   }
   let start_bytes = @utf8.encode(@json.ToJson::to_json(start_req).stringify())
   let decoded_start = @protocol.parse_start_request(start_bytes)
@@ -242,4 +252,41 @@ test "parse_config_json supports watch forms and env_profile overrides" {
   assert_eq(reqs[1].watch.length(), 2)
   assert_eq(reqs[1].watch[0], "src")
   assert_eq(reqs[1].watch[1], "config.json")
+}
+
+///|
+test "parse_memory_bytes handles K/M/G suffixes and invalid values" {
+  assert_eq(@protocol.parse_memory_bytes("1024"), Some(1024L))
+  assert_eq(@protocol.parse_memory_bytes("512K"), Some(512L * 1024L))
+  assert_eq(@protocol.parse_memory_bytes("256kb"), Some(256L * 1024L))
+  assert_eq(@protocol.parse_memory_bytes("128M"), Some(128L * 1024L * 1024L))
+  assert_eq(@protocol.parse_memory_bytes("64MB"), Some(64L * 1024L * 1024L))
+  assert_eq(
+    @protocol.parse_memory_bytes("2G"),
+    Some(2L * 1024L * 1024L * 1024L),
+  )
+  assert_eq(@protocol.parse_memory_bytes("0M"), None)
+  assert_eq(@protocol.parse_memory_bytes("-5M"), None)
+  assert_eq(@protocol.parse_memory_bytes("abc"), None)
+}
+
+///|
+test "parse_target splits optional instance id" {
+  assert_eq(@protocol.parse_target("api"), ("api", None))
+  assert_eq(@protocol.parse_target("all"), ("all", None))
+  assert_eq(@protocol.parse_target("api:0"), ("api", Some(0)))
+  assert_eq(@protocol.parse_target("my:svc:2"), ("my:svc", Some(2)))
+  assert_eq(@protocol.parse_target("api:bad"), ("api:bad", None))
+}
+
+///|
+test "cron_matches evaluates 5-field expressions accurately" {
+  assert_true(@protocol.cron_matches("* * * * *", 17, 9, 4, 12, 5))
+  assert_true(@protocol.cron_matches("*/15 0-12 1,4,15 * 5", 30, 9, 4, 12, 5))
+  assert_false(@protocol.cron_matches("*/15 0-12 1,4,15 * 5", 31, 9, 4, 12, 5))
+  // Sunday matches both 0 and 7
+  assert_true(@protocol.cron_matches("0 3 * * 7", 0, 3, 1, 1, 0))
+  assert_true(@protocol.cron_matches("0 3 * * 0", 0, 3, 1, 1, 0))
+  // Malformed expressions return false
+  assert_false(@protocol.cron_matches("* * *", 0, 0, 1, 1, 0))
 }

@@ -51,3 +51,10 @@ test "format_cpu formats milliseconds and seconds" {
   assert_eq(format_cpu(250L), "250ms")
   assert_eq(format_cpu(1500L), "1.5s")
 }
+
+///|
+test "format_cpu_pct formats tenths of percent" {
+  assert_eq(format_cpu_pct(0, "online"), "0.0%")
+  assert_eq(format_cpu_pct(125, "online"), "12.5%")
+  assert_eq(format_cpu_pct(125, "stopped"), "-")
+}

@@ -11,16 +11,17 @@ section: 使用指南
 | --- | --- |
 | `moond start [options] <cmd> [args...]` | 启动并托管单实例或多实例应用 |
 | `moond start <config.json> [--only <name>] [--env <profile>]` | 从声明式 JSON 配置文件批量启动应用 |
-| `moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]` | 幂等发版：缺失的启动、已运行的滚动重载（别名：`startOrReload`） |
-| `moond ls [--json]` / `list` / `status` | 查看所有应用与实例的 PID、状态、内存（RSS）、CPU、重启次数与运行时长；`--json` 输出原始 JSON |
-| `moond describe <name>` / `info` | 查看单个应用的完整配置、环境变量、监听配置、日志路径与各实例指标 |
+| `moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]` | 幂等发版：缺失的启动、已运行的同步新 `env`/`args`/`instances` 并滚动重载（别名：`startOrReload`） |
+| `moond ls [--json]` / `list` / `status` | 查看所有应用与实例的 PID、状态、实时 CPU%、内存（RSS）、重启次数与运行时长；`--json` 输出原始 JSON |
+| `moond monit [--once]` / `top` | 实时 ANSI 终端监控面板（CPU%、内存、健康状态与汇总栏） |
+| `moond describe <name>` / `info` | 查看单个应用的完整配置、环境变量、监听/探针/内存策略、日志路径与各实例指标 |
 | `moond logs <name> [-n <lines>] [--err] [-f]` | 查看或按字节偏移增量追踪应用日志 |
-| `moond flush [name]` | 清空指定应用（或全部应用）的日志文件 |
-| `moond restart <name\|config.json> [--only <name>]` | 重启指定应用或配置文件中的全部实例 |
-| `moond reload <name\|config.json> [--only <name>] [--wait <ms>]` | 逐实例零停机滚动重启（兼容 `--wait-ms`） |
+| `moond flush [name\|all]` | 清空指定应用（或全部应用）的日志文件 |
+| `moond restart <name\|name:id\|all\|config.json> [--only <name>]` | 重启指定应用、单个实例、全部应用或配置文件 |
+| `moond reload <name\|name:id\|all\|config.json> [--only <name>] [--wait <ms>]` | 逐实例零停机滚动重启（配置探针时自动等待就绪） |
 | `moond scale <name> <instances>` | 动态扩缩容实例数（扩容追加新实例，缩容优雅停止多余实例） |
-| `moond stop <name\|config.json> [--only <name>]` | 优雅停止指定应用或配置文件中的应用（`SIGTERM` + 进程组清理） |
-| `moond delete <name\|config.json> [--only <name>]` / `rm` | 停止并从托管列表中移除应用 |
+| `moond stop <name\|name:id\|all\|config.json> [--only <name>]` | 优雅停止指定应用、单个实例、全部应用或配置文件 |
+| `moond delete <name\|all\|config.json> [--only <name>]` / `rm` | 停止并从托管列表中移除应用 |
 | `moond save` | 将当前应用配置持久化到 `MOOND_HOME/state.json` |
 | `moond resurrect` | 自动拉起 daemon 并恢复 `state.json` 中的全部应用 |
 | `moond startup [systemd\|launchd]` | 生成 Linux `systemd` 或 macOS `launchd` 开机自启配置模板 |
@@ -38,7 +39,17 @@ section: 使用指南
 | `--max-restarts <n>` | `15` | 连续崩溃最大重启次数，超过后标记为 `errored` |
 | `--restart-delay <ms>` | `1000` | 崩溃重启基础退避时间（指数退避，上限 30s） |
 | `--min-uptime <ms>` | `10000` | 连续稳定运行超过该时长后，自动清零连续崩溃计数 |
-| `--max-log-bytes <bytes>` | `10485760` (10MB) | 启动/重启及运行中定期检查，达到阈值自动轮转为 `.1` 并截断 |
+| `--max-log-bytes <bytes>` | `10485760` (10MB) | 启动/重启及运行中定期检查，达到阈值自动轮转并截断 |
+| `--log-retain <n>` | `3` | 轮转保留的历史日志份数（`.1`..`.N`） |
+| `--merge-logs` | `false` | 多实例合并写入 `<name>.out.log` / `<name>.err.log` |
+| `--time` | `false` | 为每行日志自动添加本地时间戳 `[YYYY-MM-DD HH:MM:SS]` |
+| `--kill-timeout <ms>` | `3000` | 优雅关闭 `SIGTERM` 超时时间（超时后强杀） |
+| `--max-memory-restart <size>` | 关闭 | RSS 内存超过阈值时自动重启该实例（如 `256M`、`1G`） |
+| `--cron-restart <expr>` | 关闭 | 标准 5 字段 cron 表达式，定时触发滚动重启 |
+| `--health-url <url>` | 关闭 | HTTP GET 健康检查 URL（`2xx`/`3xx` 视为健康） |
+| `--health-tcp <host:port>` | 关闭 | TCP 连接健康检查地址 |
+| `--health-interval <ms>` | `5000` | 健康检查间隔（毫秒） |
+| `--health-retries <n>` | `3` | 连续失败达到该次数后自动滚动重启 |
 | `--watch [path]` | 关闭 | 监听文件或目录变化并自动防抖滚动重启（可重复传入，默认监听 `cwd`） |
 | `--ignore-watch <pattern>` | `.git`、`node_modules`、`.mooncakes` | 忽略匹配的监听路径（可重复传入） |
 | `--watch-delay <ms>` | `500` | 检测到变更后的防抖等待时间（毫秒） |

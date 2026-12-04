@@ -11,16 +11,17 @@ section: Guide
 | --- | --- |
 | `moond start [options] <cmd> [args...]` | Start and supervise a single- or multi-instance app |
 | `moond start <config.json> [--only <name>] [--env <profile>]` | Batch-start apps from a declarative JSON config file |
-| `moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]` | Idempotent deploy: start missing apps, rolling-reload existing ones (alias: `startOrReload`) |
-| `moond ls [--json]` / `list` / `status` | List all apps and instances with PID, status, RSS memory, restarts, and uptime; `--json` outputs raw JSON |
-| `moond describe <name>` / `info` | Show full config, env vars, watch settings, log paths, and per-instance metrics |
+| `moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]` | Idempotent deploy: start missing apps, hot-update env/args/instances and rolling-reload existing ones (alias: `startOrReload`) |
+| `moond ls [--json]` / `list` / `status` | List all apps and instances with PID, status, live CPU%, RSS memory, restarts, and uptime; `--json` outputs raw JSON |
+| `moond monit [--once]` / `top` | Live ANSI terminal monitor displaying CPU%, RSS memory, health status, and summary |
+| `moond describe <name>` / `info` | Show full config, env vars, watch/health/memory settings, log paths, and per-instance metrics |
 | `moond logs <name> [-n <lines>] [--err] [-f]` | Show or incrementally follow stdout/stderr logs |
-| `moond flush [name]` | Truncate logs for one app or all apps |
-| `moond restart <name\|config.json> [--only <name>]` | Restart all instances of app(s) |
-| `moond reload <name\|config.json> [--only <name>] [--wait <ms>]` | Zero-downtime rolling reload (also accepts `--wait-ms`) |
+| `moond flush [name\|all]` | Truncate logs for one app or all apps |
+| `moond restart <name\|name:id\|all\|config.json> [--only <name>]` | Restart app(s) or a single instance |
+| `moond reload <name\|name:id\|all\|config.json> [--only <name>] [--wait <ms>]` | Zero-downtime rolling reload (waits for health probe if configured) |
 | `moond scale <name> <instances>` | Dynamically scale worker count up or down |
-| `moond stop <name\|config.json> [--only <name>]` | Gracefully stop app(s) (`SIGTERM` + process-group cleanup) |
-| `moond delete <name\|config.json> [--only <name>]` / `rm` | Stop and remove app(s) from supervision |
+| `moond stop <name\|name:id\|all\|config.json> [--only <name>]` | Gracefully stop app(s) or a single instance (`SIGTERM` + process-group cleanup) |
+| `moond delete <name\|all\|config.json> [--only <name>]` / `rm` | Stop and remove app(s) from supervision |
 | `moond save` | Persist current app specs to `MOOND_HOME/state.json` |
 | `moond resurrect` | Auto-start daemon and restore all apps from `state.json` |
 | `moond startup [systemd\|launchd]` | Print a Linux `systemd` or macOS `launchd` startup template |
@@ -38,7 +39,17 @@ section: Guide
 | `--max-restarts <n>` | `15` | Max consecutive crashes before marking `errored` |
 | `--restart-delay <ms>` | `1000` | Base exponential backoff delay (capped at 30s) |
 | `--min-uptime <ms>` | `10000` | Stable runtime threshold that resets consecutive crash counter |
-| `--max-log-bytes <bytes>` | `10485760` (10MB) | Auto-rotate logs to `.1` on start/restart and during background runtime checks |
+| `--max-log-bytes <bytes>` | `10485760` (10MB) | Auto-rotate logs on start/restart and during background runtime checks |
+| `--log-retain <n>` | `3` | Number of rotated log backups (`.1`..`.N`) to retain |
+| `--merge-logs` | `false` | Merge stdout/stderr logs across all instances into `<name>.out.log` / `<name>.err.log` |
+| `--time` | `false` | Prefix each log line with local timestamp `[YYYY-MM-DD HH:MM:SS]` |
+| `--kill-timeout <ms>` | `3000` | Graceful `SIGTERM` timeout before escalating to `SIGKILL` |
+| `--max-memory-restart <size>` | Off | Auto-restart instance when RSS exceeds limit (e.g. `256M`, `1G`) |
+| `--cron-restart <expr>` | Off | Standard 5-field cron schedule for periodic rolling reload |
+| `--health-url <url>` | Off | HTTP GET health probe URL (`2xx`/`3xx` healthy) |
+| `--health-tcp <host:port>` | Off | TCP connect health probe address |
+| `--health-interval <ms>` | `5000` | Interval between health checks |
+| `--health-retries <n>` | `3` | Consecutive probe failures before auto-reload |
 | `--watch [path]` | Off | Watch file or directory changes and auto rolling-reload (repeatable; defaults to `cwd`) |
 | `--ignore-watch <pattern>` | `.git`, `node_modules`, `.mooncakes` | Ignore matching watch paths (repeatable) |
 | `--watch-delay <ms>` | `500` | Debounce delay in ms before triggering auto-reload |

@@ -81,3 +81,34 @@ pub const SIGKILL : Int32 = 9
 
 ///|
 pub const SIGHUP : Int32 = 1
+
+///|
+extern "C" fn moond_local_time_part(kind : Int32) -> Int32 = "moond_local_time_part"
+
+///|
+/// Return local time component:
+/// 0=year, 1=month(1..12), 2=day(1..31), 3=hour(0..23), 4=minute(0..59), 5=second(0..59), 6=dow(0..6, Sun=0).
+pub fn local_time_part(kind : Int32) -> Int32 {
+  moond_local_time_part(kind)
+}
+
+///|
+fn pad2(n : Int32) -> String {
+  if n < 10 {
+    "0\{n}"
+  } else {
+    "\{n}"
+  }
+}
+
+///|
+/// Format current local time as "YYYY-MM-DD HH:MM:SS".
+pub fn local_timestamp() -> String {
+  let y = local_time_part(0)
+  let mo = pad2(local_time_part(1))
+  let d = pad2(local_time_part(2))
+  let h = pad2(local_time_part(3))
+  let mi = pad2(local_time_part(4))
+  let s = pad2(local_time_part(5))
+  "\{y}-\{mo}-\{d} \{h}:\{mi}:\{s}"
+}
