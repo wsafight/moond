@@ -1,5 +1,9 @@
 # moond
 
+[![mooncakes.io](https://img.shields.io/badge/mooncakes.io-wsafight%2Fmoond-818cf8?style=flat-square)](https://mooncakes.io/docs/wsafight/moond)
+[![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-38bdf8?style=flat-square)](https://wsafight.github.io/moond/)
+[![License](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](./LICENSE)
+
 **English** | [简体中文](./README.zh-CN.md)
 
 A lightweight native process manager (Daemon & Cluster Supervisor) built for the [MoonBit](https://www.moonbitlang.com/) ecosystem.
@@ -22,9 +26,13 @@ Built on MoonBit's standard library `moonbitlang/core/async` and Native backend,
 - Latest MoonBit toolchain with `moonbitlang/core/async` (verified on `moon 0.1.20261126`)
 - Native C compiler (macOS / Linux)
 
-### Build
+### Install / Build
 
 ```bash
+# Add as a MoonBit module from mooncakes.io
+moon add wsafight/moond
+
+# Or build the standalone native CLI binary from source
 moon build --target native
 # Binary: _build/native/debug/build/main/main.exe
 ```

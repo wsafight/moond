@@ -1,5 +1,9 @@
 # moond
 
+[![mooncakes.io](https://img.shields.io/badge/mooncakes.io-wsafight%2Fmoond-818cf8?style=flat-square)](https://mooncakes.io/docs/wsafight/moond)
+[![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-38bdf8?style=flat-square)](https://wsafight.github.io/moond/zh/)
+[![License](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](./LICENSE)
+
 [English](./README.md) | **简体中文**
 
 面向 [MoonBit](https://www.moonbitlang.com/) 生态的轻量级原生进程管理器（Daemon & Cluster Supervisor）。
@@ -22,9 +26,13 @@
 - MoonBit 最新工具链（需包含 `moonbitlang/core/async`，本机已验证 `moon 0.1.20261126`）
 - Native 后端 C 编译器（macOS / Linux）
 
-### 构建
+### 安装与构建
 
 ```bash
+# 从 mooncakes.io 引入模块
+moon add wsafight/moond
+
+# 或从源码编译独立 Native 二进制
 moon build --target native
 # 产物位置：_build/native/debug/build/main/main.exe
 ```
