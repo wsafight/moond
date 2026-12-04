@@ -407,7 +407,57 @@ echo "$ALL_PROXY_RESPS" | grep -q "worker=1"
 "$BIN" delete proxyweb
 echo "built-in TCP reverse proxy verified"
 
-echo "=== 27. final kill ==="
+echo "=== 27. Unix Domain Socket & Prometheus /metrics ==="
+test -S "$MOOND_HOME/moond.sock"
+curl -sf --unix-socket "$MOOND_HOME/moond.sock" http://localhost/health | grep -q '"ok":true'
+"$BIN" metrics | grep -q "moond_up 1"
+"$BIN" metrics | grep -q "moond_apps_total"
+echo "UDS and Prometheus metrics verified"
+
+echo "=== 28. --wait-ready signal & --alert-cmd & logs all --grep ==="
+ALERT_OUT="$MOOND_HOME/alert.txt"
+rm -f "$ALERT_OUT"
+"$BIN" start --name readyapp --wait-ready -- /bin/sh -c '
+  echo "READY_LOG_MARKER starting"
+  curl -sf -X POST -H "Authorization: Bearer $MOOND_READY_TOKEN" -H "Content-Type: application/json" \
+    -d "{\"name\":\"$MOOND_APP_NAME\",\"id\":$MOOND_INSTANCE_ID}" "$MOOND_READY_URL" >/dev/null
+  sleep 30
+'
+sleep 0.6
+"$BIN" describe readyapp | grep -q "ready=true"
+"$BIN" reload readyapp --wait 3000
+"$BIN" describe readyapp | grep -q "ready=true"
+"$BIN" logs all --grep "READY_LOG_MARKER" | grep -q "READY_LOG_MARKER"
+"$BIN" delete readyapp
+"$BIN" start --name alertapp --max-restarts 1 --restart-delay 100 --alert-cmd "echo \$MOOND_EVENT:\$MOOND_APP_NAME > $ALERT_OUT" -- /bin/sh -c 'exit 1'
+sleep 1.2
+grep -q "crash_errored:alertapp" "$ALERT_OUT"
+"$BIN" delete alertapp
+echo "ready signal, alert hook, and logs all --grep verified"
+
+echo "=== 29. async gzip log rotation (--log-compress) ==="
+"$BIN" start --name gzapp --max-log-bytes 32 --log-compress -- /bin/sh -c 'echo "1234567890123456789012345678901234567890"; sleep 30'
+sleep 0.5
+"$BIN" restart gzapp
+sleep 0.8
+test -f "$MOOND_HOME/logs/gzapp-0.out.log.1.gz"
+"$BIN" delete gzapp
+echo "--log-compress verified"
+
+echo "=== 30. moond init scaffold ==="
+INIT_CFG="$MOOND_HOME/init-test.json"
+rm -f "$INIT_CFG"
+"$BIN" init "$INIT_CFG"
+grep -q 'moond.schema.json' "$INIT_CFG"
+grep -q '"proxy_port"' "$INIT_CFG"
+if "$BIN" init "$INIT_CFG" 2>/dev/null; then
+  echo "ERROR: init should refuse overwriting without --force"
+  exit 1
+fi
+"$BIN" init "$INIT_CFG" --force
+echo "moond init verified"
+
+echo "=== 31. final kill ==="
 "$BIN" kill
 sleep 0.3
 "$BIN" ls

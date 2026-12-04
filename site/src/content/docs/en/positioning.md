@@ -26,12 +26,10 @@ Staying true to a lean, zero-dependency process manager tailored for MoonBit ser
 - [x] **Built-in L4 TCP Reverse Proxy (`--proxy-port`)**: Automatically injects `PORT` / `MOOND_WORKER_PORT` per worker and load-balances connections with health-aware round-robin routing and automatic failover.
 - [x] **Persistence & Logging**: Atomic `state.json` persistence (`save` / `resurrect`), incremental byte-offset tailing (`logs <name:id> -f`), `--time` line timestamps, and `--merge-logs`.
 
-**Planned**
-
-- [ ] **Graceful Connection Drain & Ready Signal**: Drain in-flight proxy connections before stopping old workers during `reload` and allow workers to signal readiness explicitly for lossless cutovers.
-- [ ] **Unix Domain Socket Control Plane**: Add `~/.moond/moond.sock` alongside `127.0.0.1:19876` to eliminate local port collisions and tighten OS-level permissions.
-- [ ] **Observability & Alert Hooks**: Expose a Prometheus-compatible `/metrics` endpoint (status, restarts, RSS, CPU%, health) and trigger webhooks or local scripts on crash loops, memory limits, or failed probes.
-- [ ] **Log Search & Multi-App Aggregation**: Support `moond logs all -f` with colored app/instance prefixes plus keyword and time-range filtering.
+- [x] **Graceful Connection Drain & Ready Signal**: Drains in-flight proxy connections (`--drain-timeout`) before stopping old workers during `reload` and supports explicit worker `POST /apps/ready` signaling (`--wait-ready`).
+- [x] **Unix Domain Socket Control Plane**: Automatically exposes a `0600`-permission `~/.moond/moond.sock` control channel alongside `127.0.0.1:19876`.
+- [x] **Observability & Alert Hooks**: Exposes a Prometheus-compatible `/metrics` endpoint (`moond metrics`) and triggers `--webhook-url` / `--alert-cmd` hooks on crash loops, memory limits, or failed probes.
+- [x] **Log Search & Multi-App Aggregation**: Supports `moond logs all -f` with colored prefixes plus `--grep` and `--since` filtering.
 
 ### Performance
 
@@ -42,11 +40,9 @@ Staying true to a lean, zero-dependency process manager tailored for MoonBit ser
 - [x] **Low-Memory Streaming Log I/O**: Keeps log pipe descriptors open, performs streaming chunked `copytruncate` rotation, and reads `logs -n` via a tail window without loading entire files into memory.
 - [x] **Concurrent Scheduling & Fast Change Hashing**: Concurrent batch stops, per-app `Semaphore` locks, non-blocking async cron/watch reloads, and 64-bit FNV-1a directory hashing.
 
-**Planned**
-
-- [ ] **OS-Native File Watching (`kqueue` / `inotify` / `FSEvents`)**: Replace the 500ms directory scan loop with kernel-driven filesystem events for near-zero idle CPU and I/O on large repositories.
-- [ ] **TCP Proxy Connection Governance & Buffer Reuse**: Add active connection counters, max-connection limits, idle timeouts, and lower-allocation bidirectional forwarding buffers.
-- [ ] **Tiered Metric Sampling & Compressed Rotation**: Use tiered/on-demand snapshots for high instance counts and optional async `.gz` compression for rotated log archives.
+- [x] **OS-Native File Watching (`kqueue` / `inotify`)**: Uses kernel-driven filesystem events on macOS and Linux to skip directory scans while idle.
+- [x] **TCP Proxy Connection Governance**: Tracks per-instance active connections with `--proxy-max-conns` limits and `--proxy-idle-ms` idle timeouts.
+- [x] **Tiered Metric Sampling & Compressed Rotation**: Slices CPU sampling when > 16 instances are online and supports `--log-compress` async `.gz` log archiving.
 
 ### Experience & Ecosystem
 
@@ -56,12 +52,10 @@ Staying true to a lean, zero-dependency process manager tailored for MoonBit ser
 - [x] **System Service Integration (`moond startup`)**: Generates `systemd` and XML-escaped `launchd` boot startup templates with resolved absolute paths.
 - [x] **Distribution, Docs & Quality**: Published `wsafight/moond` on `mooncakes.io`, built a bilingual Astro docs site (3-column TOC + interactive terminal demos), and backed everything with 36 unit tests and 27 E2E tests.
 
-**Planned**
-
-- [ ] **Prebuilt Binaries & One-Line Install**: Ship prebuilt macOS (`arm64` / `x86_64`) and Linux (`x86_64` / `arm64`) binaries via GitHub Releases, a `curl | sh` installer, Homebrew formula, and `moond self-update`.
-- [ ] **Interactive `moond monit` TUI**: Extend the live dashboard with keyboard navigation, inline log tailing, and one-key `restart` / `reload` / `scale` actions.
-- [ ] **MoonBit Ecosystem Tooling**: Add `moond init` with a published JSON Schema for `moond.json` IDE autocomplete, plus a lightweight MoonBit helper package for `MOOND_INSTANCE_ID` / `PORT`, `SO_REUSEPORT`, and health endpoints.
-- [ ] **Full Windows Parity & CI Matrix**: Pair existing Windows metrics with Job Object process-tree cleanup, background daemonization, and Windows E2E CI coverage.
+- [x] **Prebuilt Binaries & One-Line Install**: Multi-arch GitHub Releases matrix (macOS/Linux x86_64 & arm64), `scripts/install.sh`, `Formula/moond.rb`, and `moond self-update`.
+- [x] **Interactive `moond monit` TUI**: Supports `j/k`/arrow selection, `l` inline log tailing, `r`/`R`/`+`/`-` live actions, and `q` graceful exit.
+- [x] **MoonBit Ecosystem Tooling**: Added `moond init`, `schema/moond.schema.json` for IDE autocomplete, and the `wsafight/moond/sdk` helper package (`worker_port`, `reuse_port_enabled`, `notify_ready`).
+- [x] **Windows Process-Tree Cleanup & CI Matrix**: Added recursive Windows process-tree termination and a `windows-latest` CI test/build matrix.
 
 ## Platform Behavior Differences
 

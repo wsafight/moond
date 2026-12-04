@@ -1,10 +1,15 @@
 ///|
-async fn shift_rotated_archives(path : String, retain : Int32) -> Unit {
+async fn shift_rotated_archives(
+  path : String,
+  retain : Int32,
+  compress : Bool,
+) -> Unit {
   let keep = if retain > 0 { retain } else { 1 }
+  let suffix = if compress { ".gz" } else { "" }
   let mut idx = keep - 1
   while idx >= 1 {
-    let src = "\{path}.\{idx}"
-    let dst = "\{path}.\{idx + 1}"
+    let src = "\{path}.\{idx}\{suffix}"
+    let dst = "\{path}.\{idx + 1}\{suffix}"
     let exists = @fs.exists(src) catch { _ => false }
     if exists {
       @fs.rename(src, dst, replace=true) catch {
@@ -16,10 +21,26 @@ async fn shift_rotated_archives(path : String, retain : Int32) -> Unit {
 }
 
 ///|
-async fn rotate_log_if_needed(
+fn DaemonState::compress_archive_async(
+  self : DaemonState,
+  archive_path : String,
+) -> Unit {
+  self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
+    ignore(
+      @process.run("gzip", ["-f", archive_path], inherit_env=true),
+    ) catch {
+      _ => ()
+    }
+  })
+}
+
+///|
+async fn DaemonState::rotate_log_if_needed(
+  self : DaemonState,
   path : String,
   max_bytes : Int64,
   retain : Int32,
+  compress : Bool,
 ) -> Unit {
   if max_bytes <= 0L {
     return
@@ -30,9 +51,13 @@ async fn rotate_log_if_needed(
   }
   let size = @fs.file_size(path) catch { _ => 0L }
   if size >= max_bytes {
-    shift_rotated_archives(path, retain)
-    @fs.rename(path, "\{path}.1", replace=true) catch {
-      _ => ()
+    shift_rotated_archives(path, retain, compress)
+    let first = "\{path}.1"
+    @fs.rename(path, first, replace=true) catch {
+      _ => return
+    }
+    if compress {
+      self.compress_archive_async(first)
     }
   }
 }
@@ -66,10 +91,12 @@ async fn stream_copy_file(src_path : String, dst_path : String) -> Bool {
 }
 
 ///|
-async fn copytruncate_log_if_needed(
+async fn DaemonState::copytruncate_log_if_needed(
+  self : DaemonState,
   path : String,
   max_bytes : Int64,
   retain : Int32,
+  compress : Bool,
 ) -> Unit {
   if max_bytes <= 0L {
     return
@@ -80,10 +107,14 @@ async fn copytruncate_log_if_needed(
   }
   let size = @fs.file_size(path) catch { _ => 0L }
   if size >= max_bytes {
-    shift_rotated_archives(path, retain)
-    if stream_copy_file(path, "\{path}.1") {
+    shift_rotated_archives(path, retain, compress)
+    let first = "\{path}.1"
+    if stream_copy_file(path, first) {
       @fs.write_binary(path, b"", create_mode=@fs.CreateOrTruncate) catch {
         _ => ()
+      }
+      if compress {
+        self.compress_archive_async(first)
       }
     }
   }
@@ -177,29 +208,33 @@ fn DaemonState::start_log_rotation_loop(self : DaemonState) -> Unit {
             }
           }
           if has_online && app.instances.length() > 0 {
-            copytruncate_log_if_needed(
+            self.copytruncate_log_if_needed(
               app.instances[0].out_log,
               app.max_log_bytes,
               app.log_retain,
+              app.log_compress,
             )
-            copytruncate_log_if_needed(
+            self.copytruncate_log_if_needed(
               app.instances[0].err_log,
               app.max_log_bytes,
               app.log_retain,
+              app.log_compress,
             )
           }
         } else {
           for inst in app.instances {
             if inst.status == "online" {
-              copytruncate_log_if_needed(
+              self.copytruncate_log_if_needed(
                 inst.out_log,
                 app.max_log_bytes,
                 app.log_retain,
+                app.log_compress,
               )
-              copytruncate_log_if_needed(
+              self.copytruncate_log_if_needed(
                 inst.err_log,
                 app.max_log_bytes,
                 app.log_retain,
+                app.log_compress,
               )
             }
           }

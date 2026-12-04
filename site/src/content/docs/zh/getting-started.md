@@ -23,7 +23,7 @@ moon build --target native
 ```bash
 ln -sf "$(pwd)/_build/native/debug/build/main/main.exe" /usr/local/bin/moond
 moond version
-# moond 0.1.0
+# moond 0.2.0
 ```
 
 ## 启动第一个多实例服务

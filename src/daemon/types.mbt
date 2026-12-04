@@ -11,6 +11,9 @@ priv struct ManagedInstance {
   mut last_cpu_sample_ms : Int64
   mut cpu_tenths : Int32
   mut health_status : String
+  mut draining : Bool
+  mut active_conns : Int32
+  mut ready : Bool
   mut out_log : String
   mut err_log : String
   mut task : @async.Task[Unit]?
@@ -44,9 +47,17 @@ priv struct ManagedApp {
   mut log_retain : Int32
   mut merge_logs : Bool
   mut log_time : Bool
+  mut log_compress : Bool
   mut proxy_port : Int32
   mut proxy_base_port : Int32
+  mut proxy_max_conns : Int32
+  mut proxy_idle_ms : Int32
+  mut drain_timeout_ms : Int32
+  mut wait_ready : Bool
+  mut webhook_url : String
+  mut alert_cmd : String
   mut proxy_rr : Int32
+  mut proxy_active_conns : Int32
   mut proxy_server : @socket.TcpServer?
   mut proxy_task : @async.Task[Unit]?
   op_lock : @async.Semaphore
@@ -56,6 +67,7 @@ priv struct ManagedApp {
 ///|
 priv struct DaemonState {
   home : String
+  port : Int32
   token : String
   apps : Map[String, ManagedApp]
   mut shutting_down : Bool
@@ -84,6 +96,8 @@ fn ManagedInstance::to_info(self : ManagedInstance) -> @protocol.InstanceInfo {
       0
     },
     health_status: self.health_status,
+    active_conns: self.active_conns,
+    ready: self.ready,
     out_log: self.out_log,
     err_log: self.err_log,
   }
@@ -114,8 +128,15 @@ fn ManagedApp::to_info(self : ManagedApp) -> @protocol.AppInfo {
     log_retain: self.log_retain,
     merge_logs: self.merge_logs,
     log_time: self.log_time,
+    log_compress: self.log_compress,
     proxy_port: self.proxy_port,
     proxy_base_port: self.proxy_base_port,
+    proxy_max_conns: self.proxy_max_conns,
+    proxy_idle_ms: self.proxy_idle_ms,
+    drain_timeout_ms: self.drain_timeout_ms,
+    wait_ready: self.wait_ready,
+    webhook_url: self.webhook_url,
+    alert_cmd: self.alert_cmd,
     instances: self.instances.map(fn(inst) { inst.to_info() }),
   }
 }
@@ -146,8 +167,15 @@ fn ManagedApp::to_start_request(self : ManagedApp) -> @protocol.StartRequest {
     log_retain: self.log_retain,
     merge_logs: self.merge_logs,
     log_time: self.log_time,
+    log_compress: self.log_compress,
     proxy_port: self.proxy_port,
     proxy_base_port: self.proxy_base_port,
+    proxy_max_conns: self.proxy_max_conns,
+    proxy_idle_ms: self.proxy_idle_ms,
+    drain_timeout_ms: self.drain_timeout_ms,
+    wait_ready: self.wait_ready,
+    webhook_url: self.webhook_url,
+    alert_cmd: self.alert_cmd,
   }
 }
 

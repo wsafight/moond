@@ -54,8 +54,15 @@ test "request structs round-trip through JSON parsers" {
     log_retain: 5,
     merge_logs: true,
     log_time: true,
+    log_compress: true,
     proxy_port: 8080,
     proxy_base_port: 18080,
+    proxy_max_conns: 100,
+    proxy_idle_ms: 30_000,
+    drain_timeout_ms: 4000,
+    wait_ready: true,
+    webhook_url: "http://127.0.0.1:9000/hook",
+    alert_cmd: "echo alert",
   }
   let start_bytes = @utf8.encode(@json.ToJson::to_json(start_req).stringify())
   let decoded_start = @protocol.parse_start_request(start_bytes)

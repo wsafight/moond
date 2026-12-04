@@ -8,6 +8,7 @@
 #include <process.h>
 #include <windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 
 MOONBIT_FFI_EXPORT
 int32_t moond_getpid(void) {
@@ -34,9 +35,33 @@ int32_t moond_kill(int32_t pid, int32_t sig) {
   return ok ? 0 : -1;
 }
 
+static void win_kill_tree(DWORD root_pid) {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap != INVALID_HANDLE_VALUE) {
+    PROCESSENTRY32 pe;
+    pe.dwSize = sizeof(pe);
+    if (Process32First(snap, &pe)) {
+      do {
+        if (pe.th32ParentProcessID == root_pid && pe.th32ProcessID != root_pid) {
+          win_kill_tree(pe.th32ProcessID);
+        }
+      } while (Process32Next(snap, &pe));
+    }
+    CloseHandle(snap);
+  }
+  HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, root_pid);
+  if (h) {
+    TerminateProcess(h, 1);
+    CloseHandle(h);
+  }
+}
+
 MOONBIT_FFI_EXPORT
 int32_t moond_kill_group(int32_t pid, int32_t sig) {
-  return moond_kill(pid, sig);
+  if (pid <= 0) return -1;
+  if (sig == 0) return moond_kill(pid, 0);
+  win_kill_tree((DWORD)pid);
+  return 0;
 }
 
 MOONBIT_FFI_EXPORT
@@ -286,3 +311,412 @@ MOONBIT_FFI_EXPORT
 int64_t moond_unix_seconds(void) {
   return (int64_t)time(NULL);
 }
+
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+
+static volatile int g_uds_listen_fd = -1;
+static volatile int g_uds_running = 0;
+static int g_uds_target_port = 0;
+
+typedef struct {
+  int client_fd;
+  int target_port;
+} uds_conn_arg_t;
+
+static void *uds_relay_thread(void *raw) {
+  uds_conn_arg_t *arg = (uds_conn_arg_t *)raw;
+  int cfd = arg->client_fd;
+  int port = arg->target_port;
+  free(arg);
+
+  int ufd = socket(AF_INET, SOCK_STREAM, 0);
+  if (ufd < 0) {
+    close(cfd);
+    return NULL;
+  }
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons((uint16_t)port);
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (connect(ufd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    close(ufd);
+    close(cfd);
+    return NULL;
+  }
+
+  struct pollfd fds[2];
+  fds[0].fd = cfd;
+  fds[0].events = POLLIN;
+  fds[1].fd = ufd;
+  fds[1].events = POLLIN;
+  int c_eof = 0, u_eof = 0;
+  char buf[8192];
+
+  while (!c_eof || !u_eof) {
+    fds[0].events = c_eof ? 0 : POLLIN;
+    fds[1].events = u_eof ? 0 : POLLIN;
+    int rc = poll(fds, 2, 15000);
+    if (rc <= 0) break;
+    if (!c_eof && (fds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+      ssize_t n = recv(cfd, buf, sizeof(buf), 0);
+      if (n <= 0) {
+        c_eof = 1;
+        shutdown(ufd, SHUT_WR);
+      } else {
+        ssize_t off = 0;
+        while (off < n) {
+#ifdef MSG_NOSIGNAL
+          ssize_t w = send(ufd, buf + off, (size_t)(n - off), MSG_NOSIGNAL);
+#else
+          ssize_t w = send(ufd, buf + off, (size_t)(n - off), 0);
+#endif
+          if (w <= 0) { c_eof = 1; u_eof = 1; break; }
+          off += w;
+        }
+      }
+    }
+    if (!u_eof && (fds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+      ssize_t n = recv(ufd, buf, sizeof(buf), 0);
+      if (n <= 0) {
+        u_eof = 1;
+        shutdown(cfd, SHUT_WR);
+      } else {
+        ssize_t off = 0;
+        while (off < n) {
+#ifdef MSG_NOSIGNAL
+          ssize_t w = send(cfd, buf + off, (size_t)(n - off), MSG_NOSIGNAL);
+#else
+          ssize_t w = send(cfd, buf + off, (size_t)(n - off), 0);
+#endif
+          if (w <= 0) { c_eof = 1; u_eof = 1; break; }
+          off += w;
+        }
+      }
+    }
+  }
+  close(ufd);
+  close(cfd);
+  return NULL;
+}
+
+static void *uds_accept_thread(void *unused) {
+  (void)unused;
+  while (g_uds_running) {
+    int lfd = g_uds_listen_fd;
+    if (lfd < 0) break;
+    struct pollfd pfd;
+    pfd.fd = lfd;
+    pfd.events = POLLIN;
+    int rc = poll(&pfd, 1, 200);
+    if (rc <= 0) continue;
+    int cfd = accept(lfd, NULL, NULL);
+    if (cfd < 0) continue;
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    uds_conn_arg_t *arg = (uds_conn_arg_t *)malloc(sizeof(uds_conn_arg_t));
+    if (!arg) {
+      close(cfd);
+      continue;
+    }
+    arg->client_fd = cfd;
+    arg->target_port = g_uds_target_port;
+    pthread_t th;
+    if (pthread_create(&th, NULL, uds_relay_thread, arg) == 0) {
+      pthread_detach(th);
+    } else {
+      free(arg);
+      close(cfd);
+    }
+  }
+  return NULL;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t moond_uds_start_bridge(const uint8_t *sock_path, int32_t tcp_port) {
+  if (!sock_path || tcp_port <= 0) return -1;
+  const char *path = (const char *)sock_path;
+  if (strlen(path) == 0 || strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+    return -1;
+  }
+  unlink(path);
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+  if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    close(fd);
+    return -1;
+  }
+  chmod(path, 0600);
+  if (listen(fd, 64) != 0) {
+    close(fd);
+    unlink(path);
+    return -1;
+  }
+  g_uds_target_port = (int)tcp_port;
+  g_uds_listen_fd = fd;
+  g_uds_running = 1;
+  pthread_t th;
+  if (pthread_create(&th, NULL, uds_accept_thread, NULL) != 0) {
+    g_uds_running = 0;
+    g_uds_listen_fd = -1;
+    close(fd);
+    unlink(path);
+    return -1;
+  }
+  pthread_detach(th);
+  return 0;
+}
+
+MOONBIT_FFI_EXPORT
+void moond_uds_stop_bridge(const uint8_t *sock_path) {
+  g_uds_running = 0;
+  int fd = g_uds_listen_fd;
+  g_uds_listen_fd = -1;
+  if (fd >= 0) {
+    shutdown(fd, SHUT_RDWR);
+    close(fd);
+  }
+  if (sock_path && sock_path[0] != '\0') {
+    unlink((const char *)sock_path);
+  }
+}
+#else
+MOONBIT_FFI_EXPORT
+int32_t moond_uds_start_bridge(const uint8_t *sock_path, int32_t tcp_port) {
+  (void)sock_path;
+  (void)tcp_port;
+  return -1;
+}
+
+MOONBIT_FFI_EXPORT
+void moond_uds_stop_bridge(const uint8_t *sock_path) {
+  (void)sock_path;
+}
+#endif
+
+/* OS-native file watching (macOS kqueue / Linux inotify) */
+#if defined(__APPLE__)
+#include <fcntl.h>
+#include <sys/event.h>
+#include <sys/time.h>
+
+#define MOOND_MAX_WATCH_FDS 64
+static int g_kq_fd = -1;
+static int g_watch_fds[MOOND_MAX_WATCH_FDS];
+static int g_watch_fd_count = 0;
+static uint64_t g_watch_paths_sig = 0;
+
+static uint64_t hash_cstr(const char *s) {
+  uint64_t h = 14695981039346656037ULL;
+  while (*s) {
+    h ^= (uint8_t)(*s++);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+static void reset_kq_watchers(void) {
+  for (int i = 0; i < g_watch_fd_count; i++) {
+    if (g_watch_fds[i] >= 0) close(g_watch_fds[i]);
+  }
+  g_watch_fd_count = 0;
+  if (g_kq_fd >= 0) {
+    close(g_kq_fd);
+    g_kq_fd = -1;
+  }
+}
+
+MOONBIT_FFI_EXPORT
+int32_t moond_watch_poll(const uint8_t *paths_nl) {
+  if (!paths_nl || paths_nl[0] == '\0') return -1;
+  const char *raw = (const char *)paths_nl;
+  uint64_t sig = hash_cstr(raw);
+  if (g_kq_fd < 0 || sig != g_watch_paths_sig) {
+    reset_kq_watchers();
+    g_kq_fd = kqueue();
+    if (g_kq_fd < 0) return -1;
+    g_watch_paths_sig = sig;
+    const char *p = raw;
+    while (*p && g_watch_fd_count < MOOND_MAX_WATCH_FDS) {
+      const char *nl = strchr(p, '\n');
+      size_t len = nl ? (size_t)(nl - p) : strlen(p);
+      if (len > 0 && len < 1024) {
+        char pathbuf[1024];
+        memcpy(pathbuf, p, len);
+        pathbuf[len] = '\0';
+        int fd = open(pathbuf, O_EVTONLY);
+        if (fd >= 0) {
+          struct kevent ev;
+          EV_SET(&ev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
+                 NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME | NOTE_ATTRIB,
+                 0, NULL);
+          if (kevent(g_kq_fd, &ev, 1, NULL, 0, NULL) == 0) {
+            g_watch_fds[g_watch_fd_count++] = fd;
+          } else {
+            close(fd);
+          }
+        }
+      }
+      if (!nl) break;
+      p = nl + 1;
+    }
+    if (g_watch_fd_count == 0) {
+      reset_kq_watchers();
+      return -1;
+    }
+    return 1; /* initial sync */
+  }
+  struct kevent events[8];
+  struct timespec ts;
+  ts.tv_sec = 0;
+  ts.tv_nsec = 0;
+  int n = kevent(g_kq_fd, NULL, 0, events, 8, &ts);
+  if (n < 0) {
+    reset_kq_watchers();
+    return -1;
+  }
+  return n > 0 ? 1 : 0;
+}
+#elif defined(__linux__)
+#include <sys/inotify.h>
+
+static int g_inotify_fd = -1;
+static uint64_t g_watch_paths_sig = 0;
+
+static uint64_t hash_cstr(const char *s) {
+  uint64_t h = 14695981039346656037ULL;
+  while (*s) {
+    h ^= (uint8_t)(*s++);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t moond_watch_poll(const uint8_t *paths_nl) {
+  if (!paths_nl || paths_nl[0] == '\0') return -1;
+  const char *raw = (const char *)paths_nl;
+  uint64_t sig = hash_cstr(raw);
+  if (g_inotify_fd < 0 || sig != g_watch_paths_sig) {
+    if (g_inotify_fd >= 0) {
+      close(g_inotify_fd);
+      g_inotify_fd = -1;
+    }
+    g_inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (g_inotify_fd < 0) return -1;
+    g_watch_paths_sig = sig;
+    int added = 0;
+    const char *p = raw;
+    while (*p) {
+      const char *nl = strchr(p, '\n');
+      size_t len = nl ? (size_t)(nl - p) : strlen(p);
+      if (len > 0 && len < 1024) {
+        char pathbuf[1024];
+        memcpy(pathbuf, p, len);
+        pathbuf[len] = '\0';
+        int wd = inotify_add_watch(
+            g_inotify_fd, pathbuf,
+            IN_MODIFY | IN_CLOSE_WRITE | IN_CREATE | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM);
+        if (wd >= 0) added++;
+      }
+      if (!nl) break;
+      p = nl + 1;
+    }
+    if (added == 0) {
+      close(g_inotify_fd);
+      g_inotify_fd = -1;
+      return -1;
+    }
+    return 1;
+  }
+  char buf[4096];
+  ssize_t n = read(g_inotify_fd, buf, sizeof(buf));
+  if (n > 0) {
+    while (read(g_inotify_fd, buf, sizeof(buf)) > 0) {}
+    return 1;
+  }
+  return 0;
+}
+#else
+MOONBIT_FFI_EXPORT
+int32_t moond_watch_poll(const uint8_t *paths_nl) {
+  (void)paths_nl;
+  return -1;
+}
+#endif
+
+/* Interactive TTY helpers for moond monit */
+#ifndef _WIN32
+#include <termios.h>
+
+static struct termios g_saved_termios;
+static int g_tty_raw_active = 0;
+
+MOONBIT_FFI_EXPORT
+int32_t moond_tty_enable_raw(void) {
+  if (!isatty(STDIN_FILENO)) return 0;
+  if (g_tty_raw_active) return 1;
+  if (tcgetattr(STDIN_FILENO, &g_saved_termios) != 0) return 0;
+  struct termios raw = g_saved_termios;
+  raw.c_lflag &= ~(unsigned long)(ECHO | ICANON);
+  raw.c_cc[VMIN] = 0;
+  raw.c_cc[VTIME] = 0;
+  if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) != 0) return 0;
+  g_tty_raw_active = 1;
+  return 1;
+}
+
+MOONBIT_FFI_EXPORT
+void moond_tty_restore(void) {
+  if (g_tty_raw_active) {
+    tcsetattr(STDIN_FILENO, TCSANOW, &g_saved_termios);
+    g_tty_raw_active = 0;
+  }
+}
+
+MOONBIT_FFI_EXPORT
+int32_t moond_tty_read_key(void) {
+  if (!g_tty_raw_active) return 0;
+  struct pollfd pfd;
+  pfd.fd = STDIN_FILENO;
+  pfd.events = POLLIN;
+  if (poll(&pfd, 1, 0) <= 0) return 0;
+  unsigned char ch = 0;
+  if (read(STDIN_FILENO, &ch, 1) != 1) return 0;
+  if (ch == 27) {
+    /* Escape sequence (arrow keys): map Up -> 'k', Down -> 'j' */
+    if (poll(&pfd, 1, 10) > 0) {
+      unsigned char seq[2] = {0, 0};
+      if (read(STDIN_FILENO, &seq[0], 1) == 1 && seq[0] == '[' &&
+          poll(&pfd, 1, 10) > 0 && read(STDIN_FILENO, &seq[1], 1) == 1) {
+        if (seq[1] == 'A') return 'k';
+        if (seq[1] == 'B') return 'j';
+      }
+    }
+    return 0;
+  }
+  return (int32_t)ch;
+}
+#else
+MOONBIT_FFI_EXPORT
+int32_t moond_tty_enable_raw(void) { return 0; }
+MOONBIT_FFI_EXPORT
+void moond_tty_restore(void) {}
+MOONBIT_FFI_EXPORT
+int32_t moond_tty_read_key(void) { return 0; }
+#endif

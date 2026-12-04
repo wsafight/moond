@@ -24,8 +24,15 @@ pub(all) struct StartRequest {
   log_retain : Int32
   merge_logs : Bool
   log_time : Bool
+  log_compress : Bool
   proxy_port : Int32
   proxy_base_port : Int32
+  proxy_max_conns : Int32
+  proxy_idle_ms : Int32
+  drain_timeout_ms : Int32
+  wait_ready : Bool
+  webhook_url : String
+  alert_cmd : String
 }
 
 ///|
@@ -63,6 +70,13 @@ pub(all) struct ApplyRequest {
 
 ///|
 #derive(ToJson, FromJson)
+pub(all) struct ReadyRequest {
+  name : String
+  id : Int32
+}
+
+///|
+#derive(ToJson, FromJson)
 pub(all) struct InstanceInfo {
   id : Int32
   pid : Int32
@@ -74,6 +88,8 @@ pub(all) struct InstanceInfo {
   cpu_ms : Int64
   cpu_tenths : Int32
   health_status : String
+  active_conns : Int32
+  ready : Bool
   out_log : String
   err_log : String
 }
@@ -103,8 +119,15 @@ pub(all) struct AppInfo {
   log_retain : Int32
   merge_logs : Bool
   log_time : Bool
+  log_compress : Bool
   proxy_port : Int32
   proxy_base_port : Int32
+  proxy_max_conns : Int32
+  proxy_idle_ms : Int32
+  drain_timeout_ms : Int32
+  wait_ready : Bool
+  webhook_url : String
+  alert_cmd : String
   instances : Array[InstanceInfo]
 }
 
@@ -160,6 +183,13 @@ pub fn parse_scale_request(raw : Bytes) -> ScaleRequest raise {
 
 ///|
 pub fn parse_reload_request(raw : Bytes) -> ReloadRequest raise {
+  let text = @utf8.decode(raw)
+  let json = @json.parse(text)
+  @json.from_json(json)
+}
+
+///|
+pub fn parse_ready_request(raw : Bytes) -> ReadyRequest raise {
   let text = @utf8.decode(raw)
   let json = @json.parse(text)
   @json.from_json(json)

@@ -1,5 +1,5 @@
 ///|
-pub const VERSION : String = "0.1.0"
+pub const VERSION : String = "0.2.0"
 
 ///|
 pub const DEFAULT_PORT : Int32 = 19876
@@ -36,6 +36,12 @@ pub const DEFAULT_HEALTH_TIMEOUT_MS : Int32 = 3000
 
 ///|
 pub const DEFAULT_WATCH_INTERVAL_MS : Int32 = 500
+
+///|
+pub const DEFAULT_DRAIN_TIMEOUT_MS : Int32 = 5000
+
+///|
+pub const DEFAULT_PROXY_IDLE_MS : Int32 = 60_000
 
 ///|
 pub fn moond_home() -> String {
@@ -83,6 +89,11 @@ pub fn daemon_token_file(home : String) -> String {
 ///|
 pub fn state_file(home : String) -> String {
   "\{home}/state.json"
+}
+
+///|
+pub fn socket_file(home : String) -> String {
+  "\{home}/moond.sock"
 }
 
 ///|

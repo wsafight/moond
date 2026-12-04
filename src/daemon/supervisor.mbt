@@ -29,8 +29,11 @@ fn DaemonState::spawn_instance_loop(
   inst.last_cpu_ms = 0L
   inst.last_cpu_sample_ms = 0L
   inst.cpu_tenths = 0
+  inst.draining = false
+  inst.ready = false
   inst.health_status = if app.health_url.length() > 0 ||
-    app.health_tcp.length() > 0 {
+    app.health_tcp.length() > 0 ||
+    app.wait_ready {
     "starting"
   } else {
     "none"
@@ -40,21 +43,37 @@ fn DaemonState::spawn_instance_loop(
     let mut consecutive_restarts : Int32 = 0
     while inst.desired_running && !self.shutting_down {
       if app.merge_logs {
-        copytruncate_log_if_needed(
+        self.copytruncate_log_if_needed(
           inst.out_log,
           app.max_log_bytes,
           app.log_retain,
+          app.log_compress,
         )
-        copytruncate_log_if_needed(
+        self.copytruncate_log_if_needed(
           inst.err_log,
           app.max_log_bytes,
           app.log_retain,
+          app.log_compress,
         )
       } else {
-        rotate_log_if_needed(inst.out_log, app.max_log_bytes, app.log_retain)
-        rotate_log_if_needed(inst.err_log, app.max_log_bytes, app.log_retain)
+        self.rotate_log_if_needed(
+          inst.out_log,
+          app.max_log_bytes,
+          app.log_retain,
+          app.log_compress,
+        )
+        self.rotate_log_if_needed(
+          inst.err_log,
+          app.max_log_bytes,
+          app.log_retain,
+          app.log_compress,
+        )
       }
       let extra_env = build_instance_env(app, inst)
+      if self.port > 0 {
+        extra_env["MOOND_READY_URL"] = "\{@protocol.daemon_base_url(self.port)}/apps/ready"
+        extra_env["MOOND_READY_TOKEN"] = self.token
+      }
       let mut exit_code : Int32 = -1
       let mut run_started : Int64 = @async.now()
       let kill_timeout = if app.kill_timeout_ms > 0 {
@@ -143,6 +162,12 @@ fn DaemonState::spawn_instance_loop(
       if app.max_restarts >= 0 && consecutive_restarts > app.max_restarts {
         inst.status = "errored"
         inst.desired_running = false
+        self.fire_alert(
+          app,
+          inst.id,
+          "crash_errored",
+          "exceeded max_restarts (\{app.max_restarts}), last exit_code=\{exit_code}",
+        )
         break
       }
       inst.status = "restarting"
@@ -173,6 +198,8 @@ async fn DaemonState::stop_instance(inst : ManagedInstance) -> Unit nocancel {
   }
   inst.pid = 0
   inst.cpu_tenths = 0
+  inst.draining = false
+  inst.ready = false
   inst.status = "stopped"
 }
 

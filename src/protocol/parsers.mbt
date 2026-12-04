@@ -337,8 +337,23 @@ pub fn parse_config_json(
             "log_time",
             json_bool_or(obj, "time", false),
           ),
+          log_compress: json_bool_or(obj, "log_compress", false),
           proxy_port: json_int_or(obj, "proxy_port", 0),
           proxy_base_port: json_int_or(obj, "proxy_base_port", 0),
+          proxy_max_conns: json_int_or(obj, "proxy_max_conns", 0),
+          proxy_idle_ms: json_int_or(
+            obj,
+            "proxy_idle_ms",
+            DEFAULT_PROXY_IDLE_MS,
+          ),
+          drain_timeout_ms: json_int_or(
+            obj,
+            "drain_timeout_ms",
+            DEFAULT_DRAIN_TIMEOUT_MS,
+          ),
+          wait_ready: json_bool_or(obj, "wait_ready", false),
+          webhook_url: json_str_or(obj, "webhook_url", ""),
+          alert_cmd: json_str_or(obj, "alert_cmd", ""),
         })
       }
       _ => fail("each entry in 'apps' must be a JSON object")

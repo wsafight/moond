@@ -56,6 +56,13 @@ fn print_help() -> Unit {
       #|  --watch-delay <ms>         Debounce delay before auto-reload (default: 500)
       #|  --proxy-port <port>        Built-in TCP reverse proxy port for multi-instance LB
       #|  --proxy-base-port <port>   First worker PORT for TCP proxy (default: proxy_port + 1)
+      #|  --proxy-max-conns <count>  Max concurrent TCP proxy connections (0 = unlimited)
+      #|  --proxy-idle-ms <ms>       TCP proxy connection idle timeout in ms (default: 60000)
+      #|  --drain-timeout <ms>       Graceful proxy drain timeout during reload (default: 5000)
+      #|  --wait-ready               Wait for worker POST /apps/ready signal during reload
+      #|  --webhook-url <url>        HTTP POST webhook URL for crash/memory/health alerts
+      #|  --alert-cmd <cmd>          Shell command triggered on crash/memory/health alerts
+      #|  --log-compress             Gzip-compress rotated log archives asynchronously
       #|  --only <name>              Filter a single app when operating on moond.json
       #|  --                         Stop parsing moond options
       #|
@@ -86,6 +93,9 @@ pub async fn run() -> Unit {
     "apply" | "startOrReload" => cmd_apply(exe_path, rest)
     "ls" | "list" | "status" => cmd_ls(rest)
     "monit" | "top" => cmd_monit(rest)
+    "metrics" => cmd_metrics()
+    "init" => cmd_init(rest)
+    "self-update" => cmd_self_update(exe_path)
     "describe" | "desc" | "info" => cmd_describe(rest)
     "logs" => cmd_logs(rest)
     "flush" => cmd_flush(rest)

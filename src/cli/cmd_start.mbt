@@ -141,8 +141,15 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
   let mut log_retain = @protocol.DEFAULT_LOG_RETAIN
   let mut merge_logs = false
   let mut log_time = false
+  let mut log_compress = false
   let mut proxy_port : Int32 = 0
   let mut proxy_base_port : Int32 = 0
+  let mut proxy_max_conns : Int32 = 0
+  let mut proxy_idle_ms = @protocol.DEFAULT_PROXY_IDLE_MS
+  let mut drain_timeout_ms = @protocol.DEFAULT_DRAIN_TIMEOUT_MS
+  let mut wait_ready = false
+  let mut webhook_url = ""
+  let mut alert_cmd = ""
   let cmd_parts : Array[String] = []
   let mut passthrough = false
   let mut i = 0
@@ -309,6 +316,48 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     } else if arg == "--time" {
       log_time = true
       i = i + 1
+    } else if arg == "--log-compress" {
+      log_compress = true
+      i = i + 1
+    } else if arg == "--wait-ready" {
+      wait_ready = true
+      i = i + 1
+    } else if arg == "--drain-timeout" && i + 1 < args.length() {
+      drain_timeout_ms = @string.parse_int(args[i + 1]) catch {
+        _ => {
+          eprintln(
+            "[moond] error: invalid --drain-timeout value '\{args[i + 1]}'",
+          )
+          return 1
+        }
+      }
+      i = i + 2
+    } else if arg == "--webhook-url" && i + 1 < args.length() {
+      webhook_url = args[i + 1]
+      i = i + 2
+    } else if arg == "--alert-cmd" && i + 1 < args.length() {
+      alert_cmd = args[i + 1]
+      i = i + 2
+    } else if arg == "--proxy-max-conns" && i + 1 < args.length() {
+      proxy_max_conns = @string.parse_int(args[i + 1]) catch {
+        _ => {
+          eprintln(
+            "[moond] error: invalid --proxy-max-conns value '\{args[i + 1]}'",
+          )
+          return 1
+        }
+      }
+      i = i + 2
+    } else if arg == "--proxy-idle-ms" && i + 1 < args.length() {
+      proxy_idle_ms = @string.parse_int(args[i + 1]) catch {
+        _ => {
+          eprintln(
+            "[moond] error: invalid --proxy-idle-ms value '\{args[i + 1]}'",
+          )
+          return 1
+        }
+      }
+      i = i + 2
     } else if arg == "--proxy-port" && i + 1 < args.length() {
       let parsed = @string.parse_int(args[i + 1]) catch {
         _ => {
@@ -402,8 +451,15 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     log_retain,
     merge_logs,
     log_time,
+    log_compress,
     proxy_port,
     proxy_base_port,
+    proxy_max_conns,
+    proxy_idle_ms,
+    drain_timeout_ms,
+    wait_ready,
+    webhook_url,
+    alert_cmd,
   }
   let (ok, msg) = post_api(port, "/apps/start", @json.ToJson::to_json(req))
   if ok {

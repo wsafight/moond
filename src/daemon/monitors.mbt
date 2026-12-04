@@ -31,37 +31,54 @@ async fn check_health_once(health_url : String, health_tcp : String) -> Bool {
 ///|
 fn DaemonState::start_metrics_and_guard_loop(self : DaemonState) -> Unit {
   self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
+    let mut sample_cursor : Int32 = 0
     while !self.shutting_down {
       @async.sleep(1500)
       if self.shutting_down {
         break
       }
       let now = @async.now()
-      let to_restart : Array[(ManagedApp, ManagedInstance)] = []
+      let online_list : Array[(ManagedApp, ManagedInstance)] = []
       for _, app in self.apps {
         for inst in app.instances {
           if inst.status == "online" && inst.pid > 0 {
-            let cur_cpu = @sys.process_cpu_ms(inst.pid)
-            if inst.last_cpu_sample_ms > 0L && now > inst.last_cpu_sample_ms {
-              let wall = now - inst.last_cpu_sample_ms
-              let dcpu = cur_cpu - inst.last_cpu_ms
-              if dcpu >= 0L && wall > 0L {
-                inst.cpu_tenths = (dcpu * 1000L / wall).to_int()
-              } else {
-                inst.cpu_tenths = 0
-              }
-            }
-            inst.last_cpu_ms = cur_cpu
-            inst.last_cpu_sample_ms = now
-            if app.max_memory_bytes > 0L {
-              let rss = @sys.process_rss_bytes(inst.pid)
-              if rss > app.max_memory_bytes {
-                to_restart.push((app, inst))
-              }
-            }
+            online_list.push((app, inst))
           }
         }
       }
+      let total = online_list.length()
+      if total == 0 {
+        continue
+      }
+      // Tiered sampling: when > 16 instances are online, sample a slice of 16 per tick
+      // while always checking memory guards on apps with max_memory_bytes set.
+      let batch = if total > 16 { 16 } else { total }
+      let to_restart : Array[(ManagedApp, ManagedInstance)] = []
+      for step = 0; step < total; step = step + 1 {
+        let idx = (sample_cursor + step) % total
+        let (app, inst) = online_list[idx]
+        if step < batch {
+          let cur_cpu = @sys.process_cpu_ms(inst.pid)
+          if inst.last_cpu_sample_ms > 0L && now > inst.last_cpu_sample_ms {
+            let wall = now - inst.last_cpu_sample_ms
+            let dcpu = cur_cpu - inst.last_cpu_ms
+            if dcpu >= 0L && wall > 0L {
+              inst.cpu_tenths = (dcpu * 1000L / wall).to_int()
+            } else {
+              inst.cpu_tenths = 0
+            }
+          }
+          inst.last_cpu_ms = cur_cpu
+          inst.last_cpu_sample_ms = now
+        }
+        if app.max_memory_bytes > 0L {
+          let rss = @sys.process_rss_bytes(inst.pid)
+          if rss > app.max_memory_bytes {
+            to_restart.push((app, inst))
+          }
+        }
+      }
+      sample_cursor = (sample_cursor + batch) % total
       for pair in to_restart {
         let (app, inst) = pair
         self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
@@ -74,6 +91,12 @@ fn DaemonState::start_metrics_and_guard_loop(self : DaemonState) -> Unit {
             inst.status == "online" &&
             !self.shutting_down {
             let prev_restarts = inst.restarts
+            self.fire_alert(
+              app,
+              inst.id,
+              "memory_restart",
+              "exceeded max_memory_bytes (\{app.max_memory_bytes})",
+            )
             DaemonState::stop_instance(inst)
             self.spawn_instance_loop(app, inst)
             inst.restarts = prev_restarts + 1
@@ -140,6 +163,12 @@ fn DaemonState::start_health_check_loop(self : DaemonState) -> Unit {
           }
           if app.health_failures >= retries {
             app.health_failures = 0
+            self.fire_alert(
+              app,
+              0,
+              "health_unhealthy",
+              "health check failed \{retries} consecutive times",
+            )
             to_reload.push(app.name)
           }
         }

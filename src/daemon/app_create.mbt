@@ -39,6 +39,9 @@ async fn DaemonState::start_app(
       last_cpu_sample_ms: 0L,
       cpu_tenths: 0,
       health_status: "none",
+      draining: false,
+      active_conns: 0,
+      ready: false,
       out_log,
       err_log,
       task: None,
@@ -92,9 +95,25 @@ async fn DaemonState::start_app(
     },
     merge_logs: req.merge_logs,
     log_time: req.log_time,
+    log_compress: req.log_compress,
     proxy_port: req.proxy_port,
     proxy_base_port: req.proxy_base_port,
+    proxy_max_conns: req.proxy_max_conns,
+    proxy_idle_ms: if req.proxy_idle_ms > 0 {
+      req.proxy_idle_ms
+    } else {
+      @protocol.DEFAULT_PROXY_IDLE_MS
+    },
+    drain_timeout_ms: if req.drain_timeout_ms > 0 {
+      req.drain_timeout_ms
+    } else {
+      @protocol.DEFAULT_DRAIN_TIMEOUT_MS
+    },
+    wait_ready: req.wait_ready,
+    webhook_url: req.webhook_url,
+    alert_cmd: req.alert_cmd,
     proxy_rr: 0,
+    proxy_active_conns: 0,
     proxy_server: None,
     proxy_task: None,
     op_lock: @async.Semaphore(1),
@@ -179,9 +198,24 @@ async fn DaemonState::apply_app(
       }
       app.merge_logs = req.merge_logs
       app.log_time = req.log_time
+      app.log_compress = req.log_compress
       let old_proxy_port = app.proxy_port
       app.proxy_port = req.proxy_port
       app.proxy_base_port = req.proxy_base_port
+      app.proxy_max_conns = req.proxy_max_conns
+      app.proxy_idle_ms = if req.proxy_idle_ms > 0 {
+        req.proxy_idle_ms
+      } else {
+        @protocol.DEFAULT_PROXY_IDLE_MS
+      }
+      app.drain_timeout_ms = if req.drain_timeout_ms > 0 {
+        req.drain_timeout_ms
+      } else {
+        @protocol.DEFAULT_DRAIN_TIMEOUT_MS
+      }
+      app.wait_ready = req.wait_ready
+      app.webhook_url = req.webhook_url
+      app.alert_cmd = req.alert_cmd
       if old_proxy_port != app.proxy_port {
         app.stop_proxy()
         if app.proxy_port > 0 {
@@ -242,6 +276,9 @@ async fn DaemonState::apply_app(
             last_cpu_sample_ms: 0L,
             cpu_tenths: 0,
             health_status: "none",
+            draining: false,
+            active_conns: 0,
+            ready: false,
             out_log,
             err_log,
             task: None,

@@ -7,9 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
+### Breaking Changes
+- Extended `StartRequest`, `AppInfo`, and `InstanceInfo` in `wsafight/moond/protocol` with proxy governance, draining, readiness, alerting, and log compression fields.
+- Restricted application names to `[A-Za-z0-9._-]` to prevent log path traversal and selector ambiguity, and rejected unknown CLI flags / invalid numeric values instead of silently falling back to defaults.
+
 ### Added
-- **Built-in TCP Reverse Proxy**: Added `--proxy-port <port>` and `--proxy-base-port <port>` (CLI & `moond.json`) for cross-platform multi-instance L4 round-robin load balancing with healthy-instance preference, automatic failover, and automatic `PORT` / `MOOND_WORKER_PORT` worker injection.
-- **Single-Instance Log Filtering**: `moond logs <name:id>` now supports targeting an individual instance, removes the 64-instance limit, and buffers incomplete lines during `-f` streaming.
+- **Built-in TCP Reverse Proxy & Governance**: Added `--proxy-port`, `--proxy-base-port`, `--proxy-max-conns`, `--proxy-idle-ms`, and `--drain-timeout` (CLI & `moond.json`) for cross-platform multi-instance L4 round-robin load balancing with healthy-instance preference, active connection tracking, graceful connection draining, and automatic `PORT` / `MOOND_WORKER_PORT` injection.
+- **Ready Signal, Prometheus Metrics & Alert Hooks**: Added `POST /apps/ready` (`--wait-ready` with `MOOND_READY_URL`/`MOOND_READY_TOKEN`), `GET /metrics` (`moond metrics`), and `--webhook-url` / `--alert-cmd` alert triggers for crash loops, memory restarts, and health failures.
+- **Unix Domain Socket & Log Enhancements**: Automatically expose `0600` `~/.moond/moond.sock`, add `moond logs <name:id|all> --grep <kw> --since <ts>` with colored multi-app prefixes and incomplete-line buffering, and add `--log-compress` async `.gz` rotation.
+- **Performance & OS-Native Watching**: Added macOS `kqueue` and Linux `inotify` native file-event polling (`--watch`), tiered metric sampling for >16 online instances, and recursive Windows process-tree cleanup.
+- **Interactive TUI, Distribution & Ecosystem**: Upgraded `moond monit` to an interactive keyboard-driven TUI (`j/k`, `l`, `r`, `R`, `+`/`-`, `q`), added `moond init` + `schema/moond.schema.json`, `scripts/install.sh`, `Formula/moond.rb`, `moond self-update`, `wsafight/moond/sdk`, and expanded CI/Release matrices to include Windows and multi-arch Linux/macOS targets.
 
 ### Fixed
 - **Daemon Startup & Concurrency Safety**: Bind the HTTP control-plane port before writing `token` and `daemon.pid`; add per-app `Semaphore` locking across lifecycle mutations; make `save_state` atomic via temporary file rename; use constant-time Bearer token comparison and strict app name validation (`[A-Za-z0-9._-]`).
@@ -47,5 +56,6 @@ Initial public release of `moond` (`wsafight/moond`) — a lightweight native pr
   - 31 MoonBit unit tests (`moon test --target native`) and 26 end-to-end integration tests (`test_e2e.sh`).
   - Bilingual (English default + `/zh/`) Astro documentation website with GitHub Pages, CI, and Release workflows.
 
-[Unreleased]: https://github.com/wsafight/moond/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/wsafight/moond/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/wsafight/moond/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/wsafight/moond/releases/tag/v0.1.0

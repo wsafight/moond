@@ -83,6 +83,25 @@ async fn handle_request(
       }
       send_json(conn, 200, "OK", @json.ToJson::to_json(resp))
     }
+    (@http.Get, "/metrics") => {
+      let body = format_prometheus_metrics(state.list_apps())
+      let headers : Map[@http.CaseInsensitiveString, String] = Map([])
+      headers[@http.CaseInsensitiveString("content-type")] = "text/plain; version=0.0.4; charset=utf-8"
+      conn.send_response(200, "OK", extra_headers=headers)
+      conn.write(@utf8.encode(body))
+      conn.end_response()
+    }
+    (@http.Post, "/apps/ready") =>
+      handle_json_post(
+        conn,
+        "ready request",
+        404,
+        "Not Found",
+        @protocol.parse_ready_request,
+        fn(ready_req) {
+          state.mark_instance_ready(ready_req.name, ready_req.id)
+        },
+      )
     (@http.Post, "/apps/start") =>
       handle_json_post(
         conn,
@@ -204,9 +223,11 @@ pub async fn run_daemon(detach : Bool) -> Unit {
   @fs.mkdir(@protocol.logs_dir(home), recursive=true, allow_existing=true)
   let pid_file = @protocol.daemon_pid_file(home)
   let token_file = @protocol.daemon_token_file(home)
+  let sock_file = @protocol.socket_file(home)
   let addr = @socket.Addr::parse("127.0.0.1:\{port}")
   // Bind port BEFORE writing token/pid files so a duplicate daemon cannot clobber an active daemon's credentials.
   let server = @http.Server::Server(addr, reuse_addr=true)
+  ignore(@sys.uds_start_bridge(sock_file, port))
   let token = @protocol.generate_token()
   let token_tmp = "\{token_file}.tmp"
   @fs.write_text(
@@ -226,6 +247,7 @@ pub async fn run_daemon(detach : Bool) -> Unit {
   @async.with_task_group(async fn(group) {
     let state : DaemonState = {
       home,
+      port,
       token,
       apps: Map([]),
       shutting_down: false,
@@ -238,6 +260,7 @@ pub async fn run_daemon(detach : Bool) -> Unit {
     state.start_cron_loop()
     group.add_defer(async fn() nocancel {
       state.stop_all()
+      @sys.uds_stop_bridge(sock_file)
       server.close()
       @fs.remove(pid_file, allow_missing=true) catch {
         _ => ()

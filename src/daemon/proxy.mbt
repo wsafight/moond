@@ -16,16 +16,16 @@ fn worker_proxy_port(app : ManagedApp, inst_id : Int32) -> Int32 {
 }
 
 ///|
-fn collect_proxy_targets(app : ManagedApp) -> Array[Int32] {
-  let preferred : Array[Int32] = []
-  let fallback : Array[Int32] = []
+fn collect_proxy_targets(app : ManagedApp) -> Array[(ManagedInstance, Int32)] {
+  let preferred : Array[(ManagedInstance, Int32)] = []
+  let fallback : Array[(ManagedInstance, Int32)] = []
   for inst in app.instances {
-    if inst.status == "online" {
+    if inst.status == "online" && !inst.draining {
       let port = worker_proxy_port(app, inst.id)
       if port > 0 && port <= 65535 {
-        fallback.push(port)
+        fallback.push((inst, port))
         if inst.health_status != "unhealthy" {
-          preferred.push(port)
+          preferred.push((inst, port))
         }
       }
     }
@@ -38,14 +38,34 @@ fn collect_proxy_targets(app : ManagedApp) -> Array[Int32] {
 }
 
 ///|
+async fn read_with_idle_timeout(
+  sock : @socket.Tcp,
+  idle_ms : Int32,
+) -> Bytes? {
+  if idle_ms <= 0 {
+    return sock.read() catch { _ => None }
+  }
+  try {
+    @async.with_timeout(idle_ms, async fn() {
+      sock.read() catch {
+        _ => None
+      }
+    })
+  } catch {
+    _ => None
+  }
+}
+
+///|
 async fn relay_tcp_bidirectional(
   client : @socket.Tcp,
   upstream : @socket.Tcp,
+  idle_ms : Int32,
 ) -> Unit {
   @async.with_task_group(fn(g) {
     g.spawn_bg(no_wait=true, allow_failure=true, async fn() {
       while true {
-        let chunk = client.read() catch { _ => None }
+        let chunk = read_with_idle_timeout(client, idle_ms)
         match chunk {
           None => break
           Some(bytes) =>
@@ -59,7 +79,7 @@ async fn relay_tcp_bidirectional(
     })
     g.spawn_bg(allow_failure=true, async fn() {
       while true {
-        let chunk = upstream.read() catch { _ => None }
+        let chunk = read_with_idle_timeout(upstream, idle_ms)
         match chunk {
           None => break
           Some(bytes) =>
@@ -80,6 +100,9 @@ async fn relay_tcp_bidirectional(
 ///|
 async fn handle_proxy_client(app : ManagedApp, client : @socket.Tcp) -> Unit {
   defer client.close()
+  if app.proxy_max_conns > 0 && app.proxy_active_conns >= app.proxy_max_conns {
+    return
+  }
   let targets = collect_proxy_targets(app)
   if targets.length() == 0 {
     return
@@ -88,7 +111,7 @@ async fn handle_proxy_client(app : ManagedApp, client : @socket.Tcp) -> Unit {
   let start = app.proxy_rr % n
   app.proxy_rr = (app.proxy_rr + 1) & 0x3fffffff
   for attempt = 0; attempt < n; attempt = attempt + 1 {
-    let port = targets[(start + attempt) % n]
+    let (inst, port) = targets[(start + attempt) % n]
     let upstream_opt : @socket.Tcp? = try {
       @async.with_timeout(1500, async fn() {
         let addr = @socket.Addr::parse("127.0.0.1:\{port}")
@@ -99,8 +122,22 @@ async fn handle_proxy_client(app : ManagedApp, client : @socket.Tcp) -> Unit {
     }
     match upstream_opt {
       Some(upstream) => {
-        defer upstream.close()
-        relay_tcp_bidirectional(client, upstream)
+        app.proxy_active_conns = app.proxy_active_conns + 1
+        inst.active_conns = inst.active_conns + 1
+        defer {
+          upstream.close()
+          inst.active_conns = if inst.active_conns > 0 {
+            inst.active_conns - 1
+          } else {
+            0
+          }
+          app.proxy_active_conns = if app.proxy_active_conns > 0 {
+            app.proxy_active_conns - 1
+          } else {
+            0
+          }
+        }
+        relay_tcp_bidirectional(client, upstream, app.proxy_idle_ms)
         return
       }
       None => continue

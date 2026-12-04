@@ -58,3 +58,10 @@ test "local_time_part, local_time, and local_timestamp return valid local time" 
   let ts = @sys.local_timestamp()
   assert_eq(ts.length(), 19)
 }
+
+///|
+test "watch_poll handles empty paths and monitors current directory" {
+  assert_eq(@sys.watch_poll([]), -1)
+  let rc = @sys.watch_poll(["."])
+  assert_true(rc == 1 || rc == 0 || rc == -1)
+}

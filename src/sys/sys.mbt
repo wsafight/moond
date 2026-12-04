@@ -158,3 +158,77 @@ pub fn local_timestamp() -> String {
   cached_ts_str.val = formatted
   formatted
 }
+
+///|
+#borrow(sock_path)
+extern "C" fn moond_uds_start_bridge(
+  sock_path : Bytes,
+  tcp_port : Int32,
+) -> Int32 = "moond_uds_start_bridge"
+
+///|
+#borrow(sock_path)
+extern "C" fn moond_uds_stop_bridge(sock_path : Bytes) -> Unit = "moond_uds_stop_bridge"
+
+///|
+fn to_cstr(s : String) -> Bytes {
+  @utf8.encode("\{s}\u{00}")
+}
+
+///|
+/// Start a 0600-permission Unix Domain Socket bridge forwarding to 127.0.0.1:tcp_port.
+pub fn uds_start_bridge(sock_path : String, tcp_port : Int32) -> Bool {
+  moond_uds_start_bridge(to_cstr(sock_path), tcp_port) == 0
+}
+
+///|
+/// Stop the Unix Domain Socket bridge and unlink the socket path.
+pub fn uds_stop_bridge(sock_path : String) -> Unit {
+  moond_uds_stop_bridge(to_cstr(sock_path))
+}
+
+///|
+#borrow(paths_nl)
+extern "C" fn moond_watch_poll(paths_nl : Bytes) -> Int32 = "moond_watch_poll"
+
+///|
+/// Poll OS-native file events (kqueue on macOS, inotify on Linux) for newline-separated paths.
+/// Returns 1 if events occurred (or watcher initialized), 0 if idle, -1 if unsupported.
+pub fn watch_poll(paths : Array[String]) -> Int32 {
+  if paths.length() == 0 {
+    return -1
+  }
+  let sb = StringBuilder()
+  for i = 0; i < paths.length(); i = i + 1 {
+    if i > 0 {
+      sb.write_char('\n')
+    }
+    sb.write_string(paths[i])
+  }
+  moond_watch_poll(to_cstr(sb.to_string()))
+}
+
+///|
+extern "C" fn moond_tty_enable_raw() -> Int32 = "moond_tty_enable_raw"
+
+///|
+extern "C" fn moond_tty_restore() -> Unit = "moond_tty_restore"
+
+///|
+extern "C" fn moond_tty_read_key() -> Int32 = "moond_tty_read_key"
+
+///|
+pub fn tty_enable_raw() -> Bool {
+  moond_tty_enable_raw() != 0
+}
+
+///|
+pub fn tty_restore() -> Unit {
+  moond_tty_restore()
+}
+
+///|
+/// Non-blocking single key read in raw mode (returns 0 if no key pressed).
+pub fn tty_read_key() -> Int32 {
+  moond_tty_read_key()
+}

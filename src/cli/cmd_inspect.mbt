@@ -95,10 +95,16 @@ async fn cmd_monit(args : ArrayView[String]) -> Int32 {
     return 1
   }
   @signal.set_global_cancellation_signals([@signal.SIGINT, @signal.SIGTERM])
+  let raw_tty = if !once { @sys.tty_enable_raw() } else { false }
+  defer (if raw_tty { @sys.tty_restore() })
   let mut exit_code : Int32 = 0
+  let mut selected : Int32 = 0
+  let mut show_logs = false
+  let mut status_msg = ""
   ignore(
     @async.handle_cancellation(async fn() {
-      while true {
+      let mut running = true
+      while running {
         let url = "\{@protocol.daemon_base_url(port)}/apps"
         let headers = read_auth_headers()
         let res : Result[(@http.ResponseHeader, @http.MessageBody), Error] = Ok(
@@ -128,12 +134,14 @@ async fn cmd_monit(args : ArrayView[String]) -> Int32 {
             return
           }
         }
+        let flat : Array[(@protocol.AppInfo, @protocol.InstanceInfo)] = []
         let mut total_inst = 0
         let mut online_inst = 0
         let mut total_rss = 0L
         let mut total_cpu_tenths = 0
         for app in resp.apps {
           for inst in app.instances {
+            flat.push((app, inst))
             total_inst = total_inst + 1
             if inst.status == "online" {
               online_inst = online_inst + 1
@@ -142,40 +150,139 @@ async fn cmd_monit(args : ArrayView[String]) -> Int32 {
             }
           }
         }
+        if flat.length() == 0 {
+          selected = 0
+        } else if selected >= flat.length() {
+          selected = flat.length() - 1
+        } else if selected < 0 {
+          selected = 0
+        }
         if !once {
           println("\u{001b}[2J\u{001b}[H")
         }
+        let controls = if raw_tty {
+          "[j/k] select  [l] logs  [r] restart  [R] reload  [+/-] scale  [q] quit"
+        } else {
+          "Ctrl+C to exit"
+        }
         println(
-          "moond monit (v\{@protocol.VERSION}) | daemon pid=\{resp.daemon_pid} | \{@sys.local_timestamp()} | Ctrl+C to exit",
+          "moond monit (v\{@protocol.VERSION}) | daemon pid=\{resp.daemon_pid} | \{@sys.local_timestamp()} | \{controls}",
         )
         println(
           "Summary: apps=\{resp.apps.length()}  instances=\{online_inst}/\{total_inst} online  total_cpu=\{format_cpu_pct(total_cpu_tenths, "online")}  total_mem=\{format_memory(total_rss)}",
         )
+        if status_msg.length() > 0 {
+          println("Action: \{status_msg}")
+        }
         println(
-          "------------------------------------------------------------------------------------------",
+          "--------------------------------------------------------------------------------------------",
         )
         println(
-          "\{pad_right("NAME", 16)} \{pad_right("ID", 3)} \{pad_right("PID", 7)} \{pad_right("STATUS", 11)} \{pad_right("HEALTH", 10)} \{pad_right("CPU", 7)} \{pad_right("MEM", 9)} \{pad_right("RESTARTS", 8)} UPTIME",
+          "  \{pad_right("NAME", 16)} \{pad_right("ID", 3)} \{pad_right("PID", 7)} \{pad_right("STATUS", 11)} \{pad_right("HEALTH", 10)} \{pad_right("CPU", 7)} \{pad_right("MEM", 9)} \{pad_right("RESTARTS", 8)} UPTIME",
         )
-        for app in resp.apps {
-          for inst in app.instances {
-            let pid_str = if inst.pid > 0 { "\{inst.pid}" } else { "-" }
-            let uptime = format_uptime(
-              resp.now_ms,
-              inst.started_at,
-              inst.status,
-            )
-            let cpu = format_cpu_pct(inst.cpu_tenths, inst.status)
-            let mem = format_memory(inst.rss_bytes)
-            println(
-              "\{pad_right(app.name, 16)} \{pad_right("\{inst.id}", 3)} \{pad_right(pid_str, 7)} \{pad_right(inst.status, 11)} \{pad_right(inst.health_status, 10)} \{pad_right(cpu, 7)} \{pad_right(mem, 9)} \{pad_right("\{inst.restarts}", 8)} \{uptime}",
-            )
+        for idx = 0; idx < flat.length(); idx = idx + 1 {
+          let (app, inst) = flat[idx]
+          let marker = if raw_tty && idx == selected { "> " } else { "  " }
+          let pid_str = if inst.pid > 0 { "\{inst.pid}" } else { "-" }
+          let uptime = format_uptime(
+            resp.now_ms,
+            inst.started_at,
+            inst.status,
+          )
+          let cpu = format_cpu_pct(inst.cpu_tenths, inst.status)
+          let mem = format_memory(inst.rss_bytes)
+          println(
+            "\{marker}\{pad_right(app.name, 16)} \{pad_right("\{inst.id}", 3)} \{pad_right(pid_str, 7)} \{pad_right(inst.status, 11)} \{pad_right(inst.health_status, 10)} \{pad_right(cpu, 7)} \{pad_right(mem, 9)} \{pad_right("\{inst.restarts}", 8)} \{uptime}",
+          )
+        }
+        if show_logs && flat.length() > 0 {
+          let (sel_app, sel_inst) = flat[selected]
+          println(
+            "--- Inline Logs: \{sel_app.name}:\{sel_inst.id} (\{sel_inst.out_log}) ---",
+          )
+          let sz = @fs.file_size(sel_inst.out_log) catch { _ => 0L }
+          let tail = read_tail_lines(sel_inst.out_log, sz, 8)
+          for line in tail {
+            println("  \{line}")
           }
         }
         if once {
           return
         }
-        @async.sleep(1000)
+        // Poll keys frequently (every 100ms) for snappy interactive TUI response
+        for _tick = 0; _tick < 10; _tick = _tick + 1 {
+          if raw_tty {
+            let key = @sys.tty_read_key()
+            if key == 'q'.to_int() || key == 3 {
+              running = false
+              break
+            } else if key == 'j'.to_int() && flat.length() > 0 {
+              selected = (selected + 1) % flat.length()
+              break
+            } else if key == 'k'.to_int() && flat.length() > 0 {
+              selected = (selected + flat.length() - 1) % flat.length()
+              break
+            } else if key == 'l'.to_int() {
+              show_logs = !show_logs
+              break
+            } else if key == 'r'.to_int() && flat.length() > 0 {
+              let (sel_app, sel_inst) = flat[selected]
+              let req : @protocol.NameRequest = {
+                name: "\{sel_app.name}:\{sel_inst.id}",
+              }
+              let (_, msg) = post_api(
+                port,
+                "/apps/restart",
+                @json.ToJson::to_json(req),
+              )
+              status_msg = msg
+              break
+            } else if key == 'R'.to_int() && flat.length() > 0 {
+              let (sel_app, _) = flat[selected]
+              let req : @protocol.ReloadRequest = {
+                name: sel_app.name,
+                wait_ms: 300,
+              }
+              let (_, msg) = post_api(
+                port,
+                "/apps/reload",
+                @json.ToJson::to_json(req),
+              )
+              status_msg = msg
+              break
+            } else if (key == '+'.to_int() || key == '='.to_int()) &&
+              flat.length() > 0 {
+              let (sel_app, _) = flat[selected]
+              let req : @protocol.ScaleRequest = {
+                name: sel_app.name,
+                instances: sel_app.instances.length() + 1,
+              }
+              let (_, msg) = post_api(
+                port,
+                "/apps/scale",
+                @json.ToJson::to_json(req),
+              )
+              status_msg = msg
+              break
+            } else if key == '-'.to_int() && flat.length() > 0 {
+              let (sel_app, _) = flat[selected]
+              if sel_app.instances.length() > 1 {
+                let req : @protocol.ScaleRequest = {
+                  name: sel_app.name,
+                  instances: sel_app.instances.length() - 1,
+                }
+                let (_, msg) = post_api(
+                  port,
+                  "/apps/scale",
+                  @json.ToJson::to_json(req),
+                )
+                status_msg = msg
+                break
+              }
+            }
+          }
+          @async.sleep(100)
+        }
       }
     }),
   )
@@ -269,14 +376,23 @@ async fn cmd_describe(args : ArrayView[String]) -> Int32 {
           app.proxy_port + 1
         }
         println(
-          "  tcp_proxy:      0.0.0.0:\{app.proxy_port} -> workers 127.0.0.1:\{base}..(\{base + app.instances.length() - 1})",
+          "  tcp_proxy:      0.0.0.0:\{app.proxy_port} -> workers 127.0.0.1:\{base}..(\{base + app.instances.length() - 1}) (max_conns=\{app.proxy_max_conns}, idle=\{app.proxy_idle_ms}ms, drain=\{app.drain_timeout_ms}ms)",
         )
+      }
+      if app.wait_ready {
+        println("  wait_ready:     true")
+      }
+      if app.webhook_url.length() > 0 {
+        println("  webhook_url:    \{app.webhook_url}")
+      }
+      if app.alert_cmd.length() > 0 {
+        println("  alert_cmd:      \{app.alert_cmd}")
       }
       println("  instances:      \{app.instances.length()}")
       for inst in app.instances {
         let uptime = format_uptime(resp.now_ms, inst.started_at, inst.status)
         println(
-          "  - [\{inst.id}] status=\{inst.status} health=\{inst.health_status} pid=\{inst.pid} cpu=\{format_cpu_pct(inst.cpu_tenths, inst.status)} (\{format_cpu(inst.cpu_ms)}) mem=\{format_memory(inst.rss_bytes)} uptime=\{uptime} restarts=\{inst.restarts} exit_code=\{inst.exit_code}",
+          "  - [\{inst.id}] status=\{inst.status} health=\{inst.health_status} ready=\{inst.ready} conns=\{inst.active_conns} pid=\{inst.pid} cpu=\{format_cpu_pct(inst.cpu_tenths, inst.status)} (\{format_cpu(inst.cpu_ms)}) mem=\{format_memory(inst.rss_bytes)} uptime=\{uptime} restarts=\{inst.restarts} exit_code=\{inst.exit_code}",
         )
         println("        out_log: \{inst.out_log}")
         println("        err_log: \{inst.err_log}")
@@ -286,6 +402,39 @@ async fn cmd_describe(args : ArrayView[String]) -> Int32 {
   }
   eprintln("[moond] error: app '\{name}' not found")
   1
+}
+
+///|
+async fn cmd_metrics() -> Int32 {
+  let port = @protocol.moond_port()
+  if !is_daemon_online(port) {
+    eprintln("moond daemon is not running.")
+    return 1
+  }
+  let url = "\{@protocol.daemon_base_url(port)}/metrics"
+  let headers = read_auth_headers()
+  let res : Result[(@http.ResponseHeader, @http.MessageBody), Error] = Ok(
+    @http.get(url, headers~),
+  ) catch {
+    e => Err(e)
+  }
+  match res {
+    Err(e) => {
+      eprintln("[moond] error: failed to fetch metrics: \{e}")
+      1
+    }
+    Ok((hdr, body)) => {
+      if hdr.code != 200 {
+        eprintln("[moond] error: daemon returned HTTP \{hdr.code}")
+        return 1
+      }
+      let text = body.text() catch { _ => "" }
+      @stdio.stdout.write(@utf8.encode(text)) catch {
+        _ => println(text)
+      }
+      0
+    }
+  }
 }
 
 ///|

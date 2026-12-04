@@ -26,12 +26,10 @@ section: 设计与原理
 - [x] **内置四层 TCP 反向代理（`--proxy-port`）**：自动为每个 worker 注入 `PORT` / `MOOND_WORKER_PORT`，支持健康优先轮询分发与连接失败自动故障切换。
 - [x] **持久化与日志系统**：原子写入 `state.json`（`save` / `resurrect`）、按字节偏移增量追踪（`logs <name:id> -f`）、`--time` 行级时间戳与 `--merge-logs` 合并日志。
 
-**未完成**
-
-- [ ] **无损连接排空与主动就绪通知（Graceful Drain & Ready Signal）**：内置代理在 `reload` 期间先排空旧 worker 存量连接，并支持 worker 主动上报 `ready` 信号，实现真正的零丢包热切换。
-- [ ] **Unix Domain Socket 控制面**：除 `127.0.0.1:19876` 外提供 `~/.moond/moond.sock` 通道，消除本机端口冲突并进一步收紧文件权限边界。
-- [ ] **可观测性与告警钩子**：暴露 Prometheus 兼容的 `/metrics` 端点（实例状态、重启次数、RSS、CPU%、健康态），支持崩溃循环/内存超限/健康失活时触发 Webhook 或本地脚本告警。
-- [ ] **日志检索与多应用聚合**：支持 `moond logs all -f` 多应用彩色前缀聚合追踪，以及按关键字、时间范围过滤历史日志。
+- [x] **无损连接排空与主动就绪通知（Graceful Drain & Ready Signal）**：内置代理在 `reload` 期间先排空旧 worker 存量连接（`--drain-timeout`），并支持 worker 主动 `POST /apps/ready` 上报就绪（`--wait-ready`）。
+- [x] **Unix Domain Socket 控制面**：除 `127.0.0.1:19876` 外自动提供 `0600` 权限的 `~/.moond/moond.sock` 通道。
+- [x] **可观测性与告警钩子**：暴露 Prometheus 兼容的 `/metrics` 端点（`moond metrics`），并支持崩溃循环/内存超限/健康失活时触发 `--webhook-url` 或 `--alert-cmd`。
+- [x] **日志检索与多应用聚合**：支持 `moond logs all -f` 多应用彩色前缀聚合追踪，以及 `--grep`、`--since` 过滤。
 
 ### 性能优化
 
@@ -42,11 +40,9 @@ section: 设计与原理
 - [x] **低内存流式日志 I/O**：日志管道常驻 fd、流式分块 `copytruncate` 多份轮转与 `logs -n` 尾部窗口读取，避免大日志文件整块载入内存。
 - [x] **并发调度与快速变更检测**：并发批量停机、应用级细粒度 `Semaphore` 并发锁、Cron/Watch 异步非阻塞触发，以及 64 位 FNV-1a 目录变更哈希。
 
-**未完成**
-
-- [ ] **OS 原生文件事件监听（`kqueue` / `inotify` / `FSEvents`）**：替代当前 500ms 目录轮询，将大仓库下的空闲 CPU 与磁盘 I/O 降至接近零。
-- [ ] **内置 TCP 代理连接治理与缓冲复用**：补充活跃连接数统计、最大连接数保护、空闲连接超时回收与更低分配的双向转发缓冲。
-- [ ] **大规模实例分层采样与日志压缩**：实例数较多时采用分层/按需指标快照降低控制面抖动，历史轮转日志支持后台异步 `.gz` 压缩。
+- [x] **OS 原生文件事件监听（`kqueue` / `inotify`）**：在 macOS / Linux 下优先通过内核事件监听变更，空闲时跳过全量目录遍历。
+- [x] **内置 TCP 代理连接治理**：支持活跃连接数统计、`--proxy-max-conns` 最大连接保护与 `--proxy-idle-ms` 空闲连接超时回收。
+- [x] **大规模实例分层采样与日志压缩**：在线实例超过 16 个时自动分片采样降低系统调用毛刺，支持 `--log-compress` 历史轮转日志后台异步 `.gz` 压缩。
 
 ### 体验与生态
 
@@ -56,12 +52,10 @@ section: 设计与原理
 - [x] **系统服务集成（`moond startup`）**：一键生成规范化绝对路径的 `systemd` 与 `launchd`（含 plist XML 转义）开机自启配置。
 - [x] **包分发、文档与质量保障**：已发布 `wsafight/moond` 至 `mooncakes.io`，配套中英文文档站（三栏 TOC + 交互式终端演示）以及 36 个单元测试 + 27 项端到端回归测试。
 
-**未完成**
-
-- [ ] **预编译二进制与一键安装**：通过 GitHub Releases 分发 macOS (`arm64` / `x86_64`) 与 Linux (`x86_64` / `arm64`) 单文件二进制，提供 `curl | sh` 安装脚本、Homebrew formula 与 `moond self-update`。
-- [ ] **交互式 `moond monit` TUI**：在当前实时面板基础上支持键盘上下选择实例、内联实时日志与快捷键触发 `restart` / `reload` / `scale`。
-- [ ] **MoonBit 生态脚手架与辅助库**：提供 `moond init` 与 `moond.json` JSON Schema（IDE 自动补全），以及轻量 MoonBit 辅助库封装 `MOOND_INSTANCE_ID` / `PORT`、`SO_REUSEPORT` 与健康探针路由。
-- [ ] **Windows 完整支持与 CI 矩阵**：在现有指标采集基础上补齐 Windows Job Object 进程树清理、后台守护化与自动化端到端测试。
+- [x] **预编译二进制与一键安装**：GitHub Releases 多架构发布矩阵（macOS/Linux x86_64 & arm64）、`scripts/install.sh` 一键安装脚本、`Formula/moond.rb` 与 `moond self-update`。
+- [x] **交互式 `moond monit` TUI**：支持键盘 `j/k`/方向键选择实例、`l` 内联查看实时日志、`r`/`R`/`+`/`-` 快捷运维与 `q` 优雅退出。
+- [x] **MoonBit 生态脚手架与辅助库**：提供 `moond init`、`schema/moond.schema.json`（IDE 自动补全）及 `wsafight/moond/sdk` 辅助包（`worker_port` / `reuse_port_enabled` / `notify_ready`）。
+- [x] **Windows 进程树与 CI 矩阵**：补齐 Windows 进程树递归清理与 GitHub Actions `windows-latest` 测试构建矩阵。
 
 ## 平台行为差异
 

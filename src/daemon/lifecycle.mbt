@@ -97,6 +97,67 @@ async fn DaemonState::restart_app(
 }
 
 ///|
+async fn drain_instance_if_needed(
+  app : ManagedApp,
+  inst : ManagedInstance,
+) -> Unit {
+  if app.proxy_port <= 0 || inst.active_conns <= 0 {
+    return
+  }
+  inst.draining = true
+  let timeout_ms = if app.drain_timeout_ms > 0 {
+    app.drain_timeout_ms
+  } else {
+    @protocol.DEFAULT_DRAIN_TIMEOUT_MS
+  }
+  let mut waited : Int32 = 0
+  while inst.active_conns > 0 && waited < timeout_ms {
+    @async.sleep(50)
+    waited = waited + 50
+  }
+}
+
+///|
+async fn wait_for_instance_ready(
+  app : ManagedApp,
+  inst : ManagedInstance,
+  step_wait : Int32,
+) -> Unit {
+  if app.wait_ready {
+    let deadline = if step_wait > 1000 { step_wait } else { 5000 }
+    let mut waited : Int32 = 0
+    while !inst.ready && waited < deadline {
+      @async.sleep(50)
+      waited = waited + 50
+    }
+    return
+  }
+  wait_for_readiness(app, step_wait)
+}
+
+///|
+fn DaemonState::mark_instance_ready(
+  self : DaemonState,
+  name : String,
+  id : Int32,
+) -> (Bool, String) {
+  match self.apps.get(name) {
+    None => (false, "app '\{name}' not found")
+    Some(app) =>
+      if id >= 0 && id < app.instances.length() {
+        let inst = app.instances[id]
+        inst.ready = true
+        if inst.health_status == "starting" || inst.health_status == "none" {
+          inst.health_status = "healthy"
+        }
+        (true, "marked '\{name}:\{id}' ready")
+      } else {
+        (false, "instance id \{id} out of range for '\{name}'")
+      }
+  }
+}
+
+///|
 async fn DaemonState::reload_app_unlocked(
   self : DaemonState,
   app : ManagedApp,
@@ -107,9 +168,10 @@ async fn DaemonState::reload_app_unlocked(
     Some(id) =>
       if id >= 0 && id < app.instances.length() {
         let inst = app.instances[id]
+        drain_instance_if_needed(app, inst)
         DaemonState::stop_instance(inst)
         self.spawn_instance_loop(app, inst)
-        wait_for_readiness(app, step_wait)
+        wait_for_instance_ready(app, inst, step_wait)
         (true, "reloaded '\{app.name}:\{id}'")
       } else {
         (false, "instance id \{id} out of range for '\{app.name}'")
@@ -117,12 +179,15 @@ async fn DaemonState::reload_app_unlocked(
     None => {
       for i = 0; i < app.instances.length(); i = i + 1 {
         let inst = app.instances[i]
+        drain_instance_if_needed(app, inst)
         DaemonState::stop_instance(inst)
         self.spawn_instance_loop(app, inst)
         if i + 1 < app.instances.length() {
-          wait_for_readiness(app, step_wait)
-        } else if app.health_url.length() > 0 || app.health_tcp.length() > 0 {
-          wait_for_readiness(app, step_wait)
+          wait_for_instance_ready(app, inst, step_wait)
+        } else if app.wait_ready ||
+          app.health_url.length() > 0 ||
+          app.health_tcp.length() > 0 {
+          wait_for_instance_ready(app, inst, step_wait)
         } else {
           @async.sleep(80)
         }
@@ -201,6 +266,9 @@ async fn DaemonState::scale_app(
             last_cpu_sample_ms: 0L,
             cpu_tenths: 0,
             health_status: "none",
+            draining: false,
+            active_conns: 0,
+            ready: false,
             out_log,
             err_log,
             task: None,

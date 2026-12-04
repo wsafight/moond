@@ -13,9 +13,12 @@ section: 使用指南
 | `moond start <config.json> [--only <name>] [--env <profile>]` | 从声明式 JSON 配置文件批量启动应用 |
 | `moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]` | 幂等发版：缺失的启动、已运行的同步新 `env`/`args`/`instances` 并滚动重载（别名：`startOrReload`） |
 | `moond ls [--json]` / `list` / `status` | 查看所有应用与实例的 PID、状态、实时 CPU%、内存（RSS）、重启次数与运行时长；`--json` 输出原始 JSON |
-| `moond monit [--once]` / `top` | 实时 ANSI 终端监控面板（CPU%、内存、健康状态与汇总栏） |
+| `moond monit [--once]` / `top` | 交互式 ANSI 终端监控面板（`j/k` 选实例、`l` 内联日志、`r`/`R`/`+`/`-` 快捷操作） |
+| `moond metrics` | 导出 Prometheus 文本格式指标（`/metrics`） |
+| `moond init [path] [--force]` | 生成带 JSON Schema 补全的 `moond.json` 模板 |
+| `moond self-update` | 从 GitHub Releases 自动下载并更新当前二进制 |
 | `moond describe <name>` / `info` | 查看单个应用的完整配置、环境变量、监听/探针/内存策略、日志路径与各实例指标 |
-| `moond logs <name\|name:id> [-n <lines>] [--err] [-f]` | 查看或按字节偏移增量追踪应用（或单实例）日志 |
+| `moond logs <name\|name:id\|all> [-n <lines>] [--err] [-f] [--grep <kw>] [--since <ts>]` | 查看或增量追踪应用/单实例/全量彩色聚合日志，支持关键字与时间前缀过滤 |
 | `moond flush [name\|all]` | 清空指定应用（或全部应用）的日志文件 |
 | `moond restart <name\|name:id\|all\|config.json> [--only <name>]` | 重启指定应用、单个实例、全部应用或配置文件 |
 | `moond reload <name\|name:id\|all\|config.json> [--only <name>] [--wait <ms>]` | 逐实例零停机滚动重启（配置探针时自动等待就绪） |
@@ -55,6 +58,13 @@ section: 使用指南
 | `--watch-delay <ms>` | `500` | 检测到变更后的防抖等待时间（毫秒） |
 | `--proxy-port <port>` | 关闭 | 启用内置 TCP 反向代理端口，自动轮询分发流量至各在线 worker |
 | `--proxy-base-port <port>` | `proxy_port + 1` | 内置 TCP 反向代理分配给 worker 的起始监听端口 |
+| `--proxy-max-conns <n>` | `0`（不限） | 内置 TCP 代理最大并发连接数保护 |
+| `--proxy-idle-ms <ms>` | `60000` | 内置 TCP 代理连接空闲超时时间（毫秒） |
+| `--drain-timeout <ms>` | `5000` | 滚动重载前等待内置代理存量连接排空的超时时间 |
+| `--wait-ready` | 关闭 | 重载时等待 worker 主动调用 `POST /apps/ready` 上报就绪 |
+| `--webhook-url <url>` | 关闭 | 崩溃达上限、内存超限或健康失活时发送 JSON POST 告警 |
+| `--alert-cmd <cmd>` | 关闭 | 崩溃达上限、内存超限或健康失活时执行的本机告警脚本 |
+| `--log-compress` | 关闭 | 轮转历史日志后在后台异步 `gzip` 压缩为 `.gz` |
 | `--only <name>` | 全部应用 | 对 `moond.json` 执行命令时仅操作指定应用 |
 
 ## 自动注入的 Worker 环境变量

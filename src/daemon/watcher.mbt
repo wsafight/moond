@@ -117,11 +117,35 @@ async fn compute_watch_fingerprint(
 ///|
 fn DaemonState::start_watch_loop(self : DaemonState) -> Unit {
   self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
+    let mut idle_ticks : Int32 = 0
     while !self.shutting_down {
       @async.sleep(@protocol.DEFAULT_WATCH_INTERVAL_MS)
       if self.shutting_down {
         break
       }
+      // Collect active watch roots and poll OS-native kqueue/inotify events first
+      let watch_roots : Array[String] = []
+      for _, app in self.apps {
+        if app.watch.length() == 0 {
+          continue
+        }
+        for target in app.watch {
+          watch_roots.push(resolve_watch_path(app.cwd, target))
+        }
+      }
+      if watch_roots.length() == 0 {
+        idle_ticks = 0
+        continue
+      }
+      let native_ev = @sys.watch_poll(watch_roots)
+      // If OS-native watcher is active and reported idle, skip directory traversal (periodic 10s reconciliation)
+      if native_ev == 0 {
+        idle_ticks = idle_ticks + 1
+        if idle_ticks < 20 {
+          continue
+        }
+      }
+      idle_ticks = 0
       let to_reload : Array[(String, Int32)] = []
       for _, app in self.apps {
         if app.watch.length() == 0 {

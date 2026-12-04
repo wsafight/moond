@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/wsafight/moond/main/schema/moond.schema.json",
+  "title": "moond Configuration",
+  "description": "Declarative application configuration for moond (MoonBit Native Process Manager).",
+  "type": "object",
+  "required": ["apps"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "apps": {
+      "type": "array",
+      "description": "List of managed applications.",
+      "items": {
+        "type": "object",
+        "required": ["name", "cmd"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]+$",
+            "description": "Unique application name (letters, digits, ., _, -)."
+          },
+          "cmd": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Executable path or command to supervise."
+          },
+          "args": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Command-line arguments passed to the executable."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Working directory for the process."
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "Default environment variables."
+          },
+          "instances": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1,
+            "description": "Number of worker instances."
+          },
+          "max_restarts": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 15,
+            "description": "Max consecutive crash restarts before entering errored state."
+          },
+          "restart_delay_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 1000,
+            "description": "Base backoff delay in ms."
+          },
+          "min_uptime_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 10000,
+            "description": "Minimum healthy uptime in ms to reset consecutive crash counter."
+          },
+          "kill_timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 3000,
+            "description": "Graceful SIGTERM timeout in ms before SIGKILL."
+          },
+          "max_memory_restart": {
+            "type": ["string", "integer"],
+            "description": "RSS memory limit (e.g. '512M', '1G', or bytes)."
+          },
+          "cron_restart": {
+            "type": "string",
+            "description": "5-field cron expression for periodic rolling reload."
+          },
+          "health_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "HTTP GET URL for health checks."
+          },
+          "health_tcp": {
+            "type": "string",
+            "description": "TCP host:port for health checks."
+          },
+          "health_interval_ms": {
+            "type": "integer",
+            "minimum": 100,
+            "default": 5000
+          },
+          "health_retries": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 3
+          },
+          "watch": {
+            "oneOf": [
+              { "type": "boolean" },
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } }
+            ],
+            "description": "Paths to watch for auto-reload."
+          },
+          "ignore_watch": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Patterns excluded from file watching."
+          },
+          "watch_delay_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 500
+          },
+          "max_log_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 10485760
+          },
+          "log_retain": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 3
+          },
+          "merge_logs": {
+            "type": "boolean",
+            "default": false
+          },
+          "log_time": {
+            "type": "boolean",
+            "default": false
+          },
+          "log_compress": {
+            "type": "boolean",
+            "default": false,
+            "description": "Asynchronously gzip-compress rotated log archives."
+          },
+          "proxy_port": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535,
+            "default": 0,
+            "description": "Built-in L4 TCP reverse proxy listen port (0 = disabled)."
+          },
+          "proxy_base_port": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535,
+            "default": 0,
+            "description": "Starting worker PORT for TCP proxy (defaults to proxy_port + 1)."
+          },
+          "proxy_max_conns": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Max concurrent TCP proxy connections (0 = unlimited)."
+          },
+          "proxy_idle_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 60000,
+            "description": "Idle timeout in ms for proxied TCP connections."
+          },
+          "drain_timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 5000,
+            "description": "Max time in ms to drain active connections before stopping a worker during reload."
+          },
+          "wait_ready": {
+            "type": "boolean",
+            "default": false,
+            "description": "Wait for worker POST /apps/ready signal during reload."
+          },
+          "webhook_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "HTTP POST webhook URL for crash/memory/health alerts."
+          },
+          "alert_cmd": {
+            "type": "string",
+            "description": "Shell command executed on crash/memory/health alerts."
+          }
+        },
+        "patternProperties": {
+          "^env_[A-Za-z0-9_-]+$": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "Environment profile overrides applied via --env <profile>."
+          }
+        }
+      }
+    }
+  }
+}

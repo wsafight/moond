@@ -13,9 +13,12 @@ section: Guide
 | `moond start <config.json> [--only <name>] [--env <profile>]` | Batch-start apps from a declarative JSON config file |
 | `moond apply <config.json> [--only <name>] [--env <profile>] [--wait <ms>]` | Idempotent deploy: start missing apps, hot-update env/args/instances and rolling-reload existing ones (alias: `startOrReload`) |
 | `moond ls [--json]` / `list` / `status` | List all apps and instances with PID, status, live CPU%, RSS memory, restarts, and uptime; `--json` outputs raw JSON |
-| `moond monit [--once]` / `top` | Live ANSI terminal monitor displaying CPU%, RSS memory, health status, and summary |
+| `moond monit [--once]` / `top` | Interactive ANSI terminal monitor (`j/k` select, `l` inline logs, `r`/`R`/`+`/`-` actions) |
+| `moond metrics` | Print Prometheus text-format metrics (`/metrics`) |
+| `moond init [path] [--force]` | Scaffold a `moond.json` config with JSON Schema reference |
+| `moond self-update` | Download and install the latest GitHub Release binary |
 | `moond describe <name>` / `info` | Show full config, env vars, watch/health/memory settings, log paths, and per-instance metrics |
-| `moond logs <name\|name:id> [-n <lines>] [--err] [-f]` | Show or incrementally follow stdout/stderr logs for an app or single instance |
+| `moond logs <name\|name:id\|all> [-n <lines>] [--err] [-f] [--grep <kw>] [--since <ts>]` | Show or follow stdout/stderr logs for an app, single instance, or all apps with keyword/time filtering |
 | `moond flush [name\|all]` | Truncate logs for one app or all apps |
 | `moond restart <name\|name:id\|all\|config.json> [--only <name>]` | Restart app(s) or a single instance |
 | `moond reload <name\|name:id\|all\|config.json> [--only <name>] [--wait <ms>]` | Zero-downtime rolling reload (waits for health probe if configured) |
@@ -55,6 +58,13 @@ section: Guide
 | `--watch-delay <ms>` | `500` | Debounce delay in ms before triggering auto-reload |
 | `--proxy-port <port>` | Off | Enable built-in TCP reverse proxy to round-robin traffic across online workers |
 | `--proxy-base-port <port>` | `proxy_port + 1` | Starting worker port assigned by the built-in TCP reverse proxy |
+| `--proxy-max-conns <n>` | `0` (unlimited) | Max concurrent connections allowed by the built-in TCP proxy |
+| `--proxy-idle-ms <ms>` | `60000` | Idle timeout in ms for proxied TCP connections |
+| `--drain-timeout <ms>` | `5000` | Graceful connection drain timeout before stopping a worker during reload |
+| `--wait-ready` | Off | Wait for explicit worker `POST /apps/ready` signaling during reload |
+| `--webhook-url <url>` | Off | HTTP POST webhook URL for crash/memory/health alerts |
+| `--alert-cmd <cmd>` | Off | Shell command executed on crash/memory/health alerts |
+| `--log-compress` | Off | Asynchronously gzip-compress rotated log archives |
 | `--only <name>` | All apps | Filter a single app when running config file commands |
 
 ## Injected Worker Environment Variables
