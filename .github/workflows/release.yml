@@ -160,7 +160,11 @@ jobs:
               echo "error: no checksum found for ${file}" >&2
               exit 1
             fi
-            sed -i '/moond-'"${arch}"'\.tar\.gz"$/{n;s/sha256 "[0-9a-f]*"/sha256 "'"${sha}"'"/}' Formula/moond.rb
+            sed -i '/moond-'"${arch}"'\.tar\.gz"$/{n;s/sha256 "[0-9a-f]*"/sha256 "'"${sha}"'"/;}' Formula/moond.rb
+            if ! grep -q 'sha256 "'"${sha}"'"' Formula/moond.rb; then
+              echo "error: sha256 for ${arch} was not written into the formula" >&2
+              exit 1
+            fi
           }
           update_sha "darwin-arm64" "moond-darwin-arm64.tar.gz"
           update_sha "linux-arm64" "moond-linux-arm64.tar.gz"
