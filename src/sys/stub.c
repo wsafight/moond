@@ -60,6 +60,14 @@ MOONBIT_FFI_EXPORT
 int32_t moond_kill_group(int32_t pid, int32_t sig) {
   if (pid <= 0) return -1;
   if (sig == 0) return moond_kill(pid, 0);
+  HANDLE probe = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+  if (!probe) return -1;
+  DWORD code = 0;
+  if (!GetExitCodeProcess(probe, &code) || code != STILL_ACTIVE) {
+    CloseHandle(probe);
+    return -1;
+  }
+  CloseHandle(probe);
   win_kill_tree((DWORD)pid);
   return 0;
 }

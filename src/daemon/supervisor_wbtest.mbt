@@ -427,15 +427,39 @@ fn make_test_state(home : String, group : @async.TaskGroup) -> DaemonState {
 }
 
 ///|
+fn sleep_cmd(secs : String) -> (String, Array[String]) {
+  if @sys.platform_name() == "windows" {
+    // No /bin/sleep on Windows; `ping -n N` waits ~1s per extra count.
+    if secs == "0" {
+      ("ping.exe", ["-n", "1", "127.0.0.1"])
+    } else {
+      ("ping.exe", ["-n", "35", "127.0.0.1"])
+    }
+  } else {
+    ("/bin/sleep", [secs])
+  }
+}
+
+///|
+fn fast_exit_cmd() -> (String, Array[String]) {
+  if @sys.platform_name() == "windows" {
+    ("cmd.exe", ["/c", "exit", "0"])
+  } else {
+    ("/bin/true", [])
+  }
+}
+
+///|
 fn make_sleep_req(
   name : String,
   secs : String,
   instances : Int32,
 ) -> @protocol.StartRequest {
+  let (cmd, args) = sleep_cmd(secs)
   {
     name,
-    cmd: "/bin/sleep",
-    args: [secs],
+    cmd,
+    args,
     cwd: ".",
     env: Map([]),
     instances,
@@ -723,13 +747,14 @@ async test "fast-exiting commands restart with backoff and error out" {
     let home = "_build/crashtest-\{@sys.getpid()}"
     @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
     let state = make_test_state(home, group)
-    // /bin/true exits instantly; with max_restarts=1 the instance must
-    // reach the terminal "errored" state after exceeding the restart budget.
+    // A fast-exiting command with max_restarts=1 must reach the terminal
+    // "errored" state after exceeding the restart budget.
     let req = make_sleep_req("crash", "0", 1)
+    let (fx_cmd, fx_args) = fast_exit_cmd()
     let crash_req : @protocol.StartRequest = {
       ..req,
-      cmd: "/bin/true",
-      args: [],
+      cmd: fx_cmd,
+      args: fx_args,
       max_restarts: 1,
     }
     let (ok_start, _) = state.start_app(crash_req)

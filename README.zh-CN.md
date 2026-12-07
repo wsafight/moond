@@ -29,6 +29,12 @@
 ### 安装与构建
 
 ```bash
+# 安装预编译二进制（macOS arm64 / Linux x86_64+arm64）
+curl -fsSL https://raw.githubusercontent.com/wsafight/moond/main/scripts/install.sh | sh
+
+# Windows：从 Releases 页面下载 moond-windows-x86_64.zip
+# https://github.com/wsafight/moond/releases
+
 # 从 mooncakes.io 引入模块
 moon add wsafight/moond
 
@@ -36,6 +42,8 @@ moon add wsafight/moond
 moon build --target native
 # 产物位置：_build/native/debug/build/main/main.exe
 ```
+
+> 平台说明：预编译 Linux 二进制动态链接 glibc（Ubuntu 24.04），较老的发行版请从源码构建；MoonBit 工具链不支持 macOS x86_64，因此没有 Intel Mac 预编译包，需从源码构建。
 
 ### 基本用法
 

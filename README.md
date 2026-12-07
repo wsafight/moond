@@ -29,13 +29,21 @@ Built on MoonBit's standard library `moonbitlang/core/async` and Native backend,
 ### Install / Build
 
 ```bash
-# Add as a MoonBit module from mooncakes.io
+# Install prebuilt binary (macOS arm64 / Linux x86_64+arm64)
+curl -fsSL https://raw.githubusercontent.com/wsafight/moond/main/scripts/install.sh | sh
+
+# Windows: download moond-windows-x86_64.zip from the Releases page
+# https://github.com/wsafight/moond/releases
+
+# Or add as a MoonBit module from mooncakes.io
 moon add wsafight/moond
 
 # Or build the standalone native CLI binary from source
 moon build --target native
 # Binary: _build/native/debug/build/main/main.exe
 ```
+
+> Platform notes: prebuilt Linux binaries are dynamically linked against glibc (Ubuntu 24.04); older distributions should build from source. There is no prebuilt binary for Intel Macs because the MoonBit toolchain does not support macOS x86_64 — build from source instead.
 
 ### Basic Usage
 

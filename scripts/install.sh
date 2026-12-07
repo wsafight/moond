@@ -42,7 +42,7 @@ echo "Downloading ${ASSET} from ${BASE_URL}..."
 curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 
 if curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt" 2>/dev/null; then
-  EXPECTED=$(grep " ${ASSET}\$" "${TMP_DIR}/SHA256SUMS.txt" | awk '{print $1}' || true)
+  EXPECTED=$(awk -v f="${ASSET}" '$NF == f {print $1}' "${TMP_DIR}/SHA256SUMS.txt")
   if [ -n "$EXPECTED" ]; then
     if command -v sha256sum >/dev/null 2>&1; then
       ACTUAL=$(sha256sum "${TMP_DIR}/${ASSET}" | awk '{print $1}')
