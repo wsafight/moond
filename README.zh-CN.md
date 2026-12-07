@@ -43,7 +43,7 @@ moon build --target native
 # 产物位置：_build/native/debug/build/main/main.exe
 ```
 
-> 平台说明：预编译 Linux 二进制动态链接 glibc（Ubuntu 24.04），较老的发行版请从源码构建；MoonBit 工具链不支持 macOS x86_64，因此没有 Intel Mac 预编译包，需从源码构建。
+> 平台说明：预编译 Linux 二进制为静态链接，可在任意发行版（glibc / musl 均可）上运行；MoonBit 工具链不支持 macOS x86_64，因此没有 Intel Mac 预编译包，需从源码构建。
 
 ### 基本用法
 

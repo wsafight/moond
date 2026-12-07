@@ -1,5 +1,5 @@
 ///|
-pub const VERSION : String = "0.2.0"
+pub const VERSION : String = "0.2.1"
 
 ///|
 pub const DEFAULT_PORT : Int32 = 19876

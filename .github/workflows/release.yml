@@ -32,13 +32,49 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
+      - name: Enable static linking (Linux only)
+        if: runner.os == 'Linux'
+        run: |
+          cat >> src/main/moon.pkg <<'EOF'
+
+          options(
+            "link": {
+              "native": {
+                "cc-link-flags": "-static",
+              },
+            },
+          )
+          EOF
+
       - name: Build release binary
         run: |
           moon build --target native --release
           mkdir -p dist
           cp _build/native/release/build/main/main.exe "dist/moond-${{ matrix.target }}"
+
+      - name: Verify static linkage (Linux only)
+        if: runner.os == 'Linux'
+        run: |
+          if ldd "dist/moond-${{ matrix.target }}" 2>&1 | grep -q "not a dynamic executable"; then
+            echo "statically linked OK"
+          else
+            echo "error: binary is dynamically linked" >&2
+            ldd "dist/moond-${{ matrix.target }}" || true
+            exit 1
+          fi
+
+      - name: Ad-hoc sign and strip (macOS only)
+        if: runner.os == 'macOS'
+        run: |
           strip "dist/moond-${{ matrix.target }}" || true
-          chmod +x "dist/moond-${{ matrix.target }}"
+          codesign --sign - --force "dist/moond-${{ matrix.target }}" 2>/dev/null || true
+
+      - name: Strip binary (Linux only)
+        if: runner.os == 'Linux'
+        run: strip "dist/moond-${{ matrix.target }}" || true
+
+      - name: Make executable
+        run: chmod +x "dist/moond-${{ matrix.target }}"
 
       - name: Smoke test binary
         run: |

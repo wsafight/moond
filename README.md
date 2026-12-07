@@ -43,7 +43,7 @@ moon build --target native
 # Binary: _build/native/debug/build/main/main.exe
 ```
 
-> Platform notes: prebuilt Linux binaries are dynamically linked against glibc (Ubuntu 24.04); older distributions should build from source. There is no prebuilt binary for Intel Macs because the MoonBit toolchain does not support macOS x86_64 — build from source instead.
+> Platform notes: prebuilt Linux binaries are statically linked and run on any distribution (glibc- and musl-based alike). There is no prebuilt binary for Intel Macs because the MoonBit toolchain does not support macOS x86_64 — build from source instead.
 
 ### Basic Usage
 

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-07
+
+### Fixed
+- **Release pipeline**: Dropped the `darwin-x86_64` target that could never build (MoonBit ships no macOS x86_64 toolchain), added the missing `windows-x86_64` release build, and added per-binary smoke tests plus a tag/version consistency check so a mismatched tag fails the release.
+- **Checksum verification**: Fixed `scripts/install.sh` silently skipping checksum verification due to a mismatched `sha256sum` output parsing pattern, and added sha256 checksums (auto-updated on release) to `Formula/moond.rb`.
+- **Windows `kill_group`**: Fixed `moond_kill_group` reporting success for non-existent or already-exited processes on Windows.
+- **Cross-platform tests**: Made supervisor lifecycle tests portable — they no longer depend on `/bin/sleep` or `/bin/true`, which do not exist on Windows.
+
+### Changed
+- **Linux release binaries are now statically linked**, so they run on any distribution (including musl-based ones like Alpine) regardless of glibc version.
+- Release binaries are stripped and macOS binaries are ad-hoc signed.
+
 ## [0.2.0] - 2026-12-05
 
 ### Breaking Changes
