@@ -8,10 +8,7 @@ pub fn app_name() -> String {
 /// Return the zero-based instance ID injected by moond (defaults to 0).
 pub fn instance_id() -> Int32 {
   match @env.get_env_var("MOOND_INSTANCE_ID") {
-    Some(s) if s.length() > 0 =>
-      @string.parse_int(s) catch {
-        _ => 0
-      }
+    Some(s) if s.length() > 0 => @string.parse_int(s) catch { _ => 0 }
     _ => 0
   }
 }
@@ -20,10 +17,7 @@ pub fn instance_id() -> Int32 {
 /// Return the total instance count injected by moond (defaults to 1).
 pub fn instances() -> Int32 {
   match @env.get_env_var("MOOND_INSTANCES") {
-    Some(s) if s.length() > 0 =>
-      @string.parse_int(s) catch {
-        _ => 1
-      }
+    Some(s) if s.length() > 0 => @string.parse_int(s) catch { _ => 1 }
     _ => 1
   }
 }

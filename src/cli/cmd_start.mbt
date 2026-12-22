@@ -43,19 +43,42 @@ async fn cmd_apply(exe_path : String, args : ArrayView[String]) -> Int32 {
   let mut only_name = ""
   let mut env_profile = ""
   let mut wait_ms : Int32 = 300
+  let mut options_done = false
   let mut i = 0
   while i < args.length() {
     let arg = args[i]
-    if arg == "--only" && i + 1 < args.length() {
-      only_name = args[i + 1]
+    if !options_done && arg == "--" {
+      options_done = true
+      i = i + 1
+    } else if !options_done && arg == "--only" {
+      only_name = match required_option_value(args, i) {
+        Some(value) => value
+        None => {
+          eprintln("[moond] error: option '--only' requires an app name")
+          return 1
+        }
+      }
       i = i + 2
-    } else if (arg == "--env" || arg == "-e") && i + 1 < args.length() {
-      env_profile = args[i + 1]
+    } else if !options_done && (arg == "--env" || arg == "-e") {
+      env_profile = match required_option_value(args, i) {
+        Some(value) => value
+        None => {
+          eprintln("[moond] error: option '\{arg}' requires a profile name")
+          return 1
+        }
+      }
       i = i + 2
-    } else if (arg == "--wait" || arg == "--wait-ms") && i + 1 < args.length() {
-      let parsed = @string.parse_int(args[i + 1]) catch {
+    } else if !options_done && (arg == "--wait" || arg == "--wait-ms") {
+      let raw = match required_option_value(args, i) {
+        Some(value) => value
+        None => {
+          eprintln("[moond] error: option '\{arg}' requires a value")
+          return 1
+        }
+      }
+      let parsed = @string.parse_int(raw) catch {
         _ => {
-          eprintln("[moond] error: invalid --wait value '\{args[i + 1]}'")
+          eprintln("[moond] error: invalid --wait value '\{raw}'")
           return 1
         }
       }
@@ -65,11 +88,15 @@ async fn cmd_apply(exe_path : String, args : ArrayView[String]) -> Int32 {
       }
       wait_ms = parsed
       i = i + 2
+    } else if !options_done && arg.has_prefix("-") && arg != "-" {
+      eprintln("[moond] error: unknown option '\{arg}'")
+      return 1
     } else if config_path.length() == 0 {
       config_path = arg
       i = i + 1
     } else {
-      i = i + 1
+      eprintln("[moond] error: unexpected argument '\{arg}'")
+      return 1
     }
   }
   if config_path.length() == 0 {
@@ -116,12 +143,65 @@ async fn cmd_apply(exe_path : String, args : ArrayView[String]) -> Int32 {
 }
 
 ///|
+fn start_option_requires_value(arg : String) -> Bool {
+  [
+    "--name", "-n", "--instances", "-i", "--env", "-e", "--only", "--cwd", "--max-restarts",
+    "--restart-delay", "--min-uptime", "--max-log-bytes", "--ignore-watch", "--watch-delay",
+    "--kill-timeout", "--max-memory-restart", "--cron-restart", "--health-url", "--health-tcp",
+    "--health-interval", "--health-retries", "--log-retain", "--drain-timeout", "--webhook-url",
+    "--alert-cmd", "--proxy-max-conns", "--proxy-idle-ms", "--proxy-port", "--proxy-base-port",
+  ].contains(arg)
+}
+
+///|
+/// In config mode `-e/--env` selects an `env_<profile>` section. KEY=VALUE
+/// overrides belong to direct-command mode and must not silently replace the
+/// selected profile.
+fn config_env_profile(env_values : Array[String]) -> (String, String?) {
+  let mut profile = ""
+  for raw in env_values {
+    if raw.contains("=") {
+      return (
+        "",
+        Some(
+          "KEY=VALUE environment overrides are not supported in config file mode; use --env <profile>",
+        ),
+      )
+    }
+    profile = raw
+  }
+  (profile, None)
+}
+
+///|
+/// A `.json` token is a config file only when the remaining tokens are solely
+/// config-mode --only/--env options. Any command argument, unknown flag, or
+/// explicit `--` makes it an executable whose arguments pass through unchanged.
+fn json_candidate_has_command_args(
+  args : ArrayView[String],
+  candidate : Int32,
+) -> Bool {
+  let mut i = candidate + 1
+  while i < args.length() {
+    let arg = args[i]
+    if arg == "--only" || arg == "--env" || arg == "-e" {
+      i = if i + 1 < args.length() { i + 2 } else { i + 1 }
+      continue
+    }
+    return true
+  }
+  false
+}
+
+///|
 async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
   let mut name = ""
   let mut instances : Int32 = 1
-  let mut cwd = @env.current_dir().unwrap_or(".")
+  let caller_cwd = @env.current_dir().unwrap_or(".")
+  let mut cwd = caller_cwd
   let env_map : Map[String, String] = Map([])
   let mut env_profile = ""
+  let env_values : Array[String] = []
   let mut only_name = ""
   let mut max_restarts = @protocol.DEFAULT_MAX_RESTARTS
   let mut restart_delay_ms = @protocol.DEFAULT_RESTART_DELAY_MS
@@ -152,6 +232,9 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
   let mut alert_cmd = ""
   let cmd_parts : Array[String] = []
   let mut passthrough = false
+  let mut config_mode = false
+  let mut config_path = ""
+  let mut unsupported_config_option = ""
   let mut i = 0
   while i < args.length() {
     let arg = args[i]
@@ -160,13 +243,62 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
       i = i + 1
       continue
     }
+    if config_mode {
+      if arg == "--only" {
+        only_name = match required_option_value(args, i) {
+          Some(value) => value
+          None => {
+            eprintln("[moond] error: option '--only' requires an app name")
+            return 1
+          }
+        }
+        i = i + 2
+      } else if arg == "--env" || arg == "-e" {
+        match required_option_value(args, i) {
+          Some(value) => env_values.push(value)
+          None => {
+            eprintln("[moond] error: option '\{arg}' requires a profile name")
+            return 1
+          }
+        }
+        i = i + 2
+      } else if arg.has_prefix("-") && arg != "-" {
+        eprintln("[moond] error: unknown option '\{arg}' for config file mode")
+        return 1
+      } else {
+        eprintln("[moond] error: unexpected argument '\{arg}' in config mode")
+        return 1
+      }
+      continue
+    }
+    if cmd_parts.length() > 0 {
+      // Once the command starts, ordinary arguments belong to it. '--'
+      // remains supported as an explicit passthrough marker.
+      if arg == "--" {
+        passthrough = true
+      } else {
+        cmd_parts.push(arg)
+      }
+      i = i + 1
+      continue
+    }
+    if arg != "--" &&
+      arg != "--only" &&
+      arg != "--env" &&
+      arg != "-e" &&
+      arg.has_prefix("-") &&
+      arg != "-" {
+      unsupported_config_option = arg
+    }
     if arg == "--" {
       passthrough = true
       i = i + 1
-    } else if (arg == "--name" || arg == "-n") && i + 1 < args.length() {
+    } else if (arg == "--name" || arg == "-n") &&
+      option_value_available(args, i) {
       name = args[i + 1]
       i = i + 2
-    } else if (arg == "-i" || arg == "--instances") && i + 1 < args.length() {
+    } else if (arg == "-i" || arg == "--instances") &&
+      option_value_available(args, i) {
       let parsed = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln("[moond] error: invalid --instances value '\{args[i + 1]}'")
@@ -179,19 +311,16 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
       }
       instances = parsed
       i = i + 2
-    } else if (arg == "-e" || arg == "--env") && i + 1 < args.length() {
-      match parse_kv(args[i + 1]) {
-        Some((k, v)) => env_map[k] = v
-        None => env_profile = args[i + 1]
-      }
+    } else if (arg == "-e" || arg == "--env") && option_value_available(args, i) {
+      env_values.push(args[i + 1])
       i = i + 2
-    } else if arg == "--only" && i + 1 < args.length() {
+    } else if arg == "--only" && option_value_available(args, i) {
       only_name = args[i + 1]
       i = i + 2
-    } else if arg == "--cwd" && i + 1 < args.length() {
+    } else if arg == "--cwd" && option_value_available(args, i) {
       cwd = args[i + 1]
       i = i + 2
-    } else if arg == "--max-restarts" && i + 1 < args.length() {
+    } else if arg == "--max-restarts" && option_value_available(args, i) {
       max_restarts = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -201,7 +330,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--restart-delay" && i + 1 < args.length() {
+    } else if arg == "--restart-delay" && option_value_available(args, i) {
       restart_delay_ms = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -211,7 +340,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--min-uptime" && i + 1 < args.length() {
+    } else if arg == "--min-uptime" && option_value_available(args, i) {
       min_uptime_ms = @string.parse_int64(args[i + 1]) catch {
         _ => {
           eprintln("[moond] error: invalid --min-uptime value '\{args[i + 1]}'")
@@ -219,7 +348,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--max-log-bytes" && i + 1 < args.length() {
+    } else if arg == "--max-log-bytes" && option_value_available(args, i) {
       max_log_bytes = @string.parse_int64(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -239,10 +368,10 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         watch_flag_without_path = true
         i = i + 1
       }
-    } else if arg == "--ignore-watch" && i + 1 < args.length() {
+    } else if arg == "--ignore-watch" && option_value_available(args, i) {
       ignore_watch.push(args[i + 1])
       i = i + 2
-    } else if arg == "--watch-delay" && i + 1 < args.length() {
+    } else if arg == "--watch-delay" && option_value_available(args, i) {
       watch_delay_ms = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -252,7 +381,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--kill-timeout" && i + 1 < args.length() {
+    } else if arg == "--kill-timeout" && option_value_available(args, i) {
       kill_timeout_ms = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -262,7 +391,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--max-memory-restart" && i + 1 < args.length() {
+    } else if arg == "--max-memory-restart" && option_value_available(args, i) {
       match @protocol.parse_memory_bytes(args[i + 1]) {
         Some(bytes) => max_memory_bytes = bytes
         None => {
@@ -273,16 +402,16 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--cron-restart" && i + 1 < args.length() {
+    } else if arg == "--cron-restart" && option_value_available(args, i) {
       cron_restart = args[i + 1]
       i = i + 2
-    } else if arg == "--health-url" && i + 1 < args.length() {
+    } else if arg == "--health-url" && option_value_available(args, i) {
       health_url = args[i + 1]
       i = i + 2
-    } else if arg == "--health-tcp" && i + 1 < args.length() {
+    } else if arg == "--health-tcp" && option_value_available(args, i) {
       health_tcp = args[i + 1]
       i = i + 2
-    } else if arg == "--health-interval" && i + 1 < args.length() {
+    } else if arg == "--health-interval" && option_value_available(args, i) {
       health_interval_ms = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -292,7 +421,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--health-retries" && i + 1 < args.length() {
+    } else if arg == "--health-retries" && option_value_available(args, i) {
       health_retries = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -302,7 +431,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--log-retain" && i + 1 < args.length() {
+    } else if arg == "--log-retain" && option_value_available(args, i) {
       log_retain = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln("[moond] error: invalid --log-retain value '\{args[i + 1]}'")
@@ -322,7 +451,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     } else if arg == "--wait-ready" {
       wait_ready = true
       i = i + 1
-    } else if arg == "--drain-timeout" && i + 1 < args.length() {
+    } else if arg == "--drain-timeout" && option_value_available(args, i) {
       drain_timeout_ms = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -332,13 +461,13 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--webhook-url" && i + 1 < args.length() {
+    } else if arg == "--webhook-url" && option_value_available(args, i) {
       webhook_url = args[i + 1]
       i = i + 2
-    } else if arg == "--alert-cmd" && i + 1 < args.length() {
+    } else if arg == "--alert-cmd" && option_value_available(args, i) {
       alert_cmd = args[i + 1]
       i = i + 2
-    } else if arg == "--proxy-max-conns" && i + 1 < args.length() {
+    } else if arg == "--proxy-max-conns" && option_value_available(args, i) {
       proxy_max_conns = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -348,7 +477,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--proxy-idle-ms" && i + 1 < args.length() {
+    } else if arg == "--proxy-idle-ms" && option_value_available(args, i) {
       proxy_idle_ms = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -358,20 +487,20 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
         }
       }
       i = i + 2
-    } else if arg == "--proxy-port" && i + 1 < args.length() {
+    } else if arg == "--proxy-port" && option_value_available(args, i) {
       let parsed = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln("[moond] error: invalid --proxy-port value '\{args[i + 1]}'")
           return 1
         }
       }
-      if parsed <= 0 || parsed > 65535 {
-        eprintln("[moond] error: --proxy-port must be between 1 and 65535")
+      if parsed < 0 || parsed > 65535 {
+        eprintln("[moond] error: --proxy-port must be between 0 and 65535")
         return 1
       }
       proxy_port = parsed
       i = i + 2
-    } else if arg == "--proxy-base-port" && i + 1 < args.length() {
+    } else if arg == "--proxy-base-port" && option_value_available(args, i) {
       let parsed = @string.parse_int(args[i + 1]) catch {
         _ => {
           eprintln(
@@ -380,20 +509,54 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
           return 1
         }
       }
-      if parsed <= 0 || parsed > 65535 {
-        eprintln("[moond] error: --proxy-base-port must be between 1 and 65535")
+      if parsed < 0 || parsed > 65535 {
+        eprintln("[moond] error: --proxy-base-port must be between 0 and 65535")
         return 1
       }
       proxy_base_port = parsed
       i = i + 2
-    } else if cmd_parts.length() == 0 && arg.has_prefix("-") {
+    } else if start_option_requires_value(arg) {
+      eprintln("[moond] error: option '\{arg}' requires a value")
+      return 1
+    } else if arg.has_prefix("-") && arg != "-" {
       eprintln(
         "[moond] error: unknown option '\{arg}' (use '--' before command arguments)",
       )
       return 1
+    } else if arg.has_suffix(".json") &&
+      !json_candidate_has_command_args(args, i) {
+      if unsupported_config_option.length() > 0 {
+        eprintln(
+          "[moond] error: option '\{unsupported_config_option}' cannot be used in config file mode",
+        )
+        return 1
+      }
+      config_mode = true
+      config_path = arg
+      i = i + 1
     } else {
       cmd_parts.push(arg)
       i = i + 1
+    }
+  }
+  if config_mode {
+    let (selected_profile, profile_error) = config_env_profile(env_values)
+    match profile_error {
+      Some(message) => {
+        eprintln("[moond] error: \{message}")
+        return 1
+      }
+      None => ()
+    }
+    env_profile = selected_profile
+    return start_from_config(
+      exe_path, config_path, caller_cwd, env_profile, only_name,
+    )
+  }
+  for raw in env_values {
+    match parse_kv(raw) {
+      Some((k, v)) => env_map[k] = v
+      None => env_profile = raw
     }
   }
   if cmd_parts.length() == 0 {
@@ -402,15 +565,7 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     )
     return 1
   }
-  if cmd_parts.length() == 1 && !passthrough && cmd_parts[0].has_suffix(".json") {
-    return start_from_config(
-      exe_path,
-      cmd_parts[0],
-      cwd,
-      env_profile,
-      only_name,
-    )
-  }
+  cwd = @protocol.resolve_cwd(caller_cwd, cwd)
   if watch_flag_without_path && watch.length() == 0 {
     watch.push(cwd)
   }
@@ -421,11 +576,6 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
   }
   if name.length() == 0 {
     name = basename(cmd)
-  }
-  let port = @protocol.moond_port()
-  if !ensure_daemon_running(exe_path, port) {
-    eprintln("error: failed to start moond daemon on port \{port}")
-    return 1
   }
   let req : @protocol.StartRequest = {
     name,
@@ -460,6 +610,18 @@ async fn cmd_start(exe_path : String, args : ArrayView[String]) -> Int32 {
     wait_ready,
     webhook_url,
     alert_cmd,
+  }
+  match @protocol.validate_start_request(req) {
+    Some(error) => {
+      eprintln("[moond] error: \{error}")
+      return 1
+    }
+    None => ()
+  }
+  let port = @protocol.moond_port()
+  if !ensure_daemon_running(exe_path, port) {
+    eprintln("error: failed to start moond daemon on port \{port}")
+    return 1
   }
   let (ok, msg) = post_api(port, "/apps/start", @json.ToJson::to_json(req))
   if ok {

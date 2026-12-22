@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-23
+
+### Fixed
+- **Configuration validation**: Reject wrong JSON types, non-integer or overflowing numeric values, invalid memory sizes, and out-of-range process/proxy settings instead of silently accepting unsafe defaults. Omitted app names now use a portable command basename, duplicate inferred names are rejected, and relative config `cwd` paths are resolved from the config directory while CLI `--cwd` remains relative to the caller.
+- **Daemon lifecycle races**: Reject stale operations after an app is deleted, serialize all-app operations through per-app locks, drain scaled-down and individually stopped instances, restore a closed proxy listener before restart/reload/scale work, stop rolling reloads at the first failed readiness check, and roll back app configuration plus the previous proxy listener when a new proxy port cannot bind, and cancel proxy tasks before closing Windows listening sockets so shutdown cannot hang on pending `AcceptEx` operations.
+- **Process cleanup**: Preserve the worker process-group ID while an exited child is in restart backoff, so stop/delete/reload also terminate descendants left behind by an exited group leader. Windows process-tree cleanup can now find descendants after the root process exits.
+- **State restore**: Save and restore each instance's desired running state and terminal error status. Legacy `state.json` files without `instance_states` still restore every instance as running. Atomic state writes use unique temporary files so concurrent saves cannot truncate or delete each other's output.
+- **Health checks and cron**: Expand `{port}`/`{worker_port}` and `{instance}`/`{id}` in both readiness and periodic health probes. Validate the supported five-field cron syntax, ranges, and steps, accept Sunday as both `0` and `7`, and use Vixie cron OR semantics when both day fields are restricted.
+- **Logs and proxy governance**: Manage compressed and uncompressed archive generations together, serialize rotation claims for logs shared by merged instances, avoid rotating a log while its previous compression task is active, search the complete log history with filters, remove the 1 MiB tail-read limit, avoid duplicate content in backward chunk scans, and preserve multibyte UTF-8 characters split across follow-read boundaries. Reserve proxy connection slots before upstream connection attempts and release them on every exit path.
+- **CLI and alerts**: Reject missing option values, unknown options, and extra positional arguments; preserve direct-command argument passthrough; fix PATH handling and self-update behavior; and make Windows alert execution use the appropriate shell.
+- **Local process isolation**: `MOOND_INSTANCES` is documented as the instance-count snapshot at process launch, and runtime documentation now covers config-relative `cwd`, health-check placeholders, state restoration, and private state permissions.
+
+### Security
+- Added an exclusive daemon lock for each `MOOND_HOME`, tightened home/log/state/token/PID/lock permissions to owner-only access, and applied `0600` permissions to existing sensitive files as well as newly created ones.
+
+### Engineering
+- Hardened installer checksum verification, CI/release validation, Windows smoke tests, the HTTP example smoke test, and Homebrew formula updates. The end-to-end suite now uses an isolated temporary `MOOND_HOME`, random loopback ports, stronger lifecycle assertions, and verified cleanup of spawned workers.
+
 ## [0.2.1] - 2026-12-07
 
 ### Fixed
@@ -68,6 +86,8 @@ Initial public release of `moond` (`wsafight/moond`) — a lightweight native pr
   - 31 MoonBit unit tests (`moon test --target native`) and 26 end-to-end integration tests (`test_e2e.sh`).
   - Bilingual (English default + `/zh/`) Astro documentation website with GitHub Pages, CI, and Release workflows.
 
-[Unreleased]: https://github.com/wsafight/moond/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/wsafight/moond/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/wsafight/moond/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/wsafight/moond/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/wsafight/moond/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/wsafight/moond/releases/tag/v0.1.0

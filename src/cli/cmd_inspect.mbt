@@ -125,9 +125,7 @@ async fn cmd_monit(args : ArrayView[String]) -> Int32 {
           exit_code = 1
           return
         }
-        let resp : @protocol.AppsResponse = try {
-          @json.from_json(body.json())
-        } catch {
+        let resp : @protocol.AppsResponse = @json.from_json(body.json()) catch {
           e => {
             eprintln("[moond] error: invalid response from daemon: \{e}")
             exit_code = 1
@@ -184,11 +182,7 @@ async fn cmd_monit(args : ArrayView[String]) -> Int32 {
           let (app, inst) = flat[idx]
           let marker = if raw_tty && idx == selected { "> " } else { "  " }
           let pid_str = if inst.pid > 0 { "\{inst.pid}" } else { "-" }
-          let uptime = format_uptime(
-            resp.now_ms,
-            inst.started_at,
-            inst.status,
-          )
+          let uptime = format_uptime(resp.now_ms, inst.started_at, inst.status)
           let cpu = format_cpu_pct(inst.cpu_tenths, inst.status)
           let mem = format_memory(inst.rss_bytes)
           println(
@@ -319,9 +313,7 @@ async fn cmd_describe(args : ArrayView[String]) -> Int32 {
     eprintln("[moond] error: unauthorized (token mismatch)")
     return 1
   }
-  let resp : @protocol.AppsResponse = try {
-    @json.from_json(body.json())
-  } catch {
+  let resp : @protocol.AppsResponse = @json.from_json(body.json()) catch {
     e => {
       eprintln("[moond] error: invalid response from daemon: \{e}")
       return 1
@@ -455,24 +447,258 @@ fn xml_escape(s : String) -> String {
 }
 
 ///|
+fn exe_path_has_separator(path : String, windows : Bool) -> Bool {
+  path.contains("/") || (windows && path.contains("\\"))
+}
+
+///|
+fn is_absolute_exe_path(path : String, windows : Bool) -> Bool {
+  if path.has_prefix("/") {
+    return true
+  }
+  if !windows || path.length() < 3 {
+    return false
+  }
+  if path[1] == ':' && (path[2] == '/' || path[2] == '\\') {
+    return true
+  }
+  (path[0] == '\\' && path[1] == '\\') || (path[0] == '/' && path[1] == '/')
+}
+
+///|
+fn join_exe_path(dir : String, name : String, windows : Bool) -> String {
+  if dir.length() == 0 {
+    return name
+  }
+  let last = dir[dir.length() - 1]
+  let separator = if windows { "\\" } else { "/" }
+  if last == '/' || (windows && last == '\\') {
+    "\{dir}\{name}"
+  } else {
+    "\{dir}\{separator}\{name}"
+  }
+}
+
+///|
+fn split_exe_search_path(value : String, separator : Char) -> Array[String] {
+  let parts : Array[String] = []
+  let mut start = 0
+  for i = 0; i < value.length(); i = i + 1 {
+    if value[i].to_int() == separator.to_int() {
+      parts.push(value[start:i].to_owned())
+      start = i + 1
+    }
+  }
+  parts.push(value[start:].to_owned())
+  parts
+}
+
+///|
+fn windows_executable_extensions(pathext : String) -> Array[String] {
+  let source = if pathext.trim().length() == 0 {
+    ".COM;.EXE;.BAT;.CMD"
+  } else {
+    pathext
+  }
+  let extensions : Array[String] = []
+  for raw_ext in split_exe_search_path(source, ';') {
+    let ext = raw_ext.trim().to_owned()
+    if ext.length() > 0 {
+      extensions.push(if ext.has_prefix(".") { ext } else { ".\{ext}" })
+    }
+  }
+  if extensions.length() == 0 {
+    extensions.push(".EXE")
+  }
+  extensions
+}
+
+///|
+async fn find_executable_in_path(
+  path_value : String,
+  exe_name : String,
+  windows : Bool,
+  pathext : String,
+) -> String? {
+  if exe_name.length() == 0 {
+    return None
+  }
+  let extensions : Array[String] = if windows {
+    windows_executable_extensions(pathext)
+  } else {
+    []
+  }
+  for
+    raw_dir in split_exe_search_path(
+      path_value,
+      if windows {
+        ';'
+      } else {
+        ':'
+      },
+    ) {
+    let mut dir = raw_dir
+    if windows &&
+      dir.length() >= 2 &&
+      dir[0] == '"' &&
+      dir[dir.length() - 1] == '"' {
+      dir = dir[1:dir.length() - 1].to_owned()
+    }
+    if dir.length() == 0 {
+      dir = @env.current_dir().unwrap_or(".")
+    }
+    let names : Array[String] = [exe_name]
+    if windows {
+      for ext in extensions {
+        names.push("\{exe_name}\{ext}")
+      }
+    }
+    for name in names {
+      let candidate = join_exe_path(dir, name, windows)
+      // A directory can pass access(X_OK) on Unix and a directory named
+      // `moond` exists on Windows; neither is a usable executable file.
+      let kind = @fs.kind(candidate) catch { _ => @fs.FileKind::Unknown }
+      let regular = kind == @fs.FileKind::Regular
+      let executable = if windows {
+        true
+      } else {
+        @fs.can_execute(candidate) catch {
+          _ => false
+        }
+      }
+      let usable = regular && executable
+      if usable {
+        let real = @fs.realpath(candidate) catch { _ => candidate }
+        return Some(real)
+      }
+    }
+  }
+  None
+}
+
+///|
+fn absolute_exe_path_from_cwd(
+  exe_path : String,
+  cwd : String,
+  windows : Bool,
+) -> String {
+  if is_absolute_exe_path(exe_path, windows) {
+    return exe_path
+  }
+  if windows && exe_path.has_prefix("\\") && cwd.length() >= 2 && cwd[1] == ':' {
+    // A rooted path such as \bin\moond.exe belongs to the current drive.
+    return "\{cwd[:2]}\{exe_path}"
+  }
+  join_exe_path(cwd, exe_path, windows)
+}
+
+///|
 async fn resolve_exe_path(exe_path : String) -> String {
+  let windows = @sys.platform_name() == "windows"
+  let cwd = @env.current_dir().unwrap_or(if windows { "C:\\" } else { "/" })
+  if !exe_path_has_separator(exe_path, windows) {
+    let mut path_value = @env.get_env_var("PATH").unwrap_or("")
+    if windows && path_value.length() == 0 {
+      path_value = @env.get_env_var("Path").unwrap_or("")
+    }
+    let pathext = @env.get_env_var("PATHEXT").unwrap_or("")
+    match find_executable_in_path(path_value, exe_path, windows, pathext) {
+      Some(real) => return real
+      None => ()
+    }
+    // Keep the startup unit absolute even if PATH no longer contains the file.
+    let fallback = join_exe_path(cwd, exe_path, windows)
+    return @fs.realpath(fallback) catch { _ => fallback }
+  }
   let real = @fs.realpath(exe_path) catch { _ => "" }
   if real.length() > 0 {
     return real
   }
-  if exe_path.has_prefix("/") {
-    return exe_path
+  let absolute = absolute_exe_path_from_cwd(exe_path, cwd, windows)
+  @fs.realpath(absolute) catch {
+    _ => absolute
   }
-  if exe_path.contains("/") {
-    let cwd = @env.current_dir().unwrap_or(".")
-    let joined = if cwd.has_suffix("/") {
-      "\{cwd}\{exe_path}"
-    } else {
-      "\{cwd}/\{exe_path}"
-    }
-    return @fs.realpath(joined) catch { _ => joined }
+}
+
+///|
+test "exe path helpers handle Unix slashes and Windows backslashes" {
+  assert_true(exe_path_has_separator("bin/moond", false))
+  assert_false(exe_path_has_separator("bin\\moond", false))
+  assert_true(exe_path_has_separator("bin\\moond", true))
+  assert_eq(join_exe_path("/opt/bin", "moond", false), "/opt/bin/moond")
+  assert_eq(
+    join_exe_path("C:\\Tools", "moond.exe", true),
+    "C:\\Tools\\moond.exe",
+  )
+  assert_true(is_absolute_exe_path("C:\\Tools\\moond.exe", true))
+  assert_true(is_absolute_exe_path("\\\\server\\share\\moond.exe", true))
+  assert_false(is_absolute_exe_path("bin\\moond.exe", true))
+}
+
+///|
+test "PATH and PATHEXT splitting preserves empty entries and extensions" {
+  assert_eq(split_exe_search_path(":/bin:", ':'), ["", "/bin", ""])
+  assert_eq(split_exe_search_path("C:\\A;D:\\B", ';'), ["C:\\A", "D:\\B"])
+  assert_eq(windows_executable_extensions(".EXE;.CMD"), [".EXE", ".CMD"])
+  assert_eq(windows_executable_extensions(""), [".COM", ".EXE", ".BAT", ".CMD"])
+}
+
+///|
+async test "find_executable_in_path resolves a bare executable name" {
+  let dir = "_build/cli-path-resolve-\{@sys.getpid()}"
+  @fs.remove(dir, recursive=true, allow_missing=true) catch {
+    _ => ()
   }
-  exe_path
+  @fs.mkdir(dir, recursive=true, allow_existing=true)
+  let windows = @sys.platform_name() == "windows"
+  let filename = if windows { "moond-path-test.exe" } else { "moond-path-test" }
+  let path = join_exe_path(dir, filename, windows)
+  @fs.write_text(path, "", create_mode=@fs.CreateOrTruncate, permission=0o755)
+  let found = find_executable_in_path(
+    dir, "moond-path-test", windows, ".EXE;.CMD",
+  )
+  match found {
+    Some(real) => assert_eq(real, @fs.realpath(path))
+    None => assert_true(false)
+  }
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}
+
+///|
+async test "PATH search skips executable directories before regular files" {
+  let root = "_build/cli-path-directory-\{@sys.getpid()}"
+  let first = "\{root}/first"
+  let second = "\{root}/second"
+  @fs.remove(root, recursive=true, allow_missing=true) catch {
+    _ => ()
+  }
+  @fs.mkdir(first, recursive=true, allow_existing=true)
+  @fs.mkdir(second, recursive=true, allow_existing=true)
+  let windows = @sys.platform_name() == "windows"
+  let filename = if windows {
+    "moond-path-directory-test.exe"
+  } else {
+    "moond-path-directory-test"
+  }
+  let directory_candidate = join_exe_path(first, filename, windows)
+  @fs.mkdir(directory_candidate, recursive=false, allow_existing=true)
+  let file_candidate = join_exe_path(second, filename, windows)
+  @fs.write_text(
+    file_candidate,
+    "",
+    create_mode=@fs.CreateOrTruncate,
+    permission=0o755,
+  )
+  let separator = if windows { ";" } else { ":" }
+  let path_value = "\{first}\{separator}\{second}"
+  let found = find_executable_in_path(
+    path_value, "moond-path-directory-test", windows, ".EXE;.CMD",
+  )
+  match found {
+    Some(real) => assert_eq(real, @fs.realpath(file_candidate))
+    None => assert_true(false)
+  }
+  @fs.remove(root, recursive=true, allow_missing=true)
 }
 
 ///|

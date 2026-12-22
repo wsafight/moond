@@ -9,6 +9,9 @@ on:
 permissions:
   contents: write
 
+env:
+  MOONBIT_INSTALL_VERSION: "1.0.0-rc1+3c0520448"
+
 jobs:
   build-unix:
     strategy:
@@ -19,12 +22,31 @@ jobs:
             target: linux-x86_64
           - os: ubuntu-24.04-arm
             target: linux-arm64
-          - os: macos-latest
+          # Avoid the congested macos-26 arm64 pool used by macos-latest.
+          - os: macos-15
             target: darwin-arm64
-    runs-on: ${{ matrix.os }}
+    # Tag builds are trusted and may use the same optional ephemeral runner
+    # during hosted arm64 capacity outages.
+    runs-on: ${{ (matrix.target == 'darwin-arm64' && vars.MOOND_MACOS_ARM64_RUNNER) || matrix.os }}
     steps:
       - name: Checkout
+        if: ${{ !startsWith(runner.name, 'moond-ephemeral-') }}
         uses: actions/checkout@v4
+
+      - name: Checkout source archive via GitHub API (owned macOS runner)
+        if: ${{ startsWith(runner.name, 'moond-ephemeral-') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          archive="$RUNNER_TEMP/moond-source.tar.gz"
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" > "$archive"
+          tar -tzf "$archive" >/dev/null
+          mkdir -p "$GITHUB_WORKSPACE"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+          tar -xzf "$archive" -C "$GITHUB_WORKSPACE" --strip-components=1
+          rm -f "$archive"
 
       - name: Install MoonBit
         shell: bash
@@ -82,13 +104,106 @@ jobs:
           ./dist/moond-${{ matrix.target }} init smoke.json
           test -f smoke.json
 
+      - name: Minimal process-management smoke (Linux only)
+        if: runner.os == 'Linux'
+        env:
+          BIN: ${{ github.workspace }}/dist/moond-${{ matrix.target }}
+        run: |
+          set -Eeuo pipefail
+          SMOKE_HOME="$(mktemp -d "${RUNNER_TEMP}/moond-release-smoke.XXXXXX")"
+          printf 'release-smoke\n' > "$SMOKE_HOME/.owned-by-smoke"
+          export MOOND_HOME="$SMOKE_HOME"
+          export MOOND_PORT="$(python3 - <<'PY'
+          import socket
+          s = socket.socket()
+          s.bind(("127.0.0.1", 0))
+          print(s.getsockname()[1])
+          s.close()
+          PY
+          )"
+          passed=0
+          cleanup() {
+            local status=$?
+            trap - ERR EXIT INT TERM HUP
+            "$BIN" kill >/dev/null 2>&1 || true
+            local i output stopped=0
+            for ((i = 0; i < 100; i++)); do
+              output="$("$BIN" ls 2>&1 || true)"
+              if printf '%s\n' "$output" | grep -q "not running"; then
+                stopped=1
+                break
+              fi
+              sleep 0.1
+            done
+            if [ "$stopped" -ne 1 ]; then
+              echo "isolated release-smoke daemon did not stop within 10s" >&2
+              status=1
+            fi
+            if [ "$passed" -eq 1 ] && [ "$status" -eq 0 ]; then
+              rm -rf -- "$SMOKE_HOME"
+            else
+              echo "Linux release smoke failed; preserved $SMOKE_HOME" >&2
+              "$BIN" ls || true
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          trap 'exit 129' HUP
+
+          "$BIN" start --name release-smoke -- /bin/sh -c 'sleep 30'
+          for i in $(seq 1 100); do
+            if "$BIN" ls | awk '$1 == "release-smoke" && $4 == "online" { found=1 } END { exit(found ? 0 : 1) }'; then
+              break
+            fi
+            sleep 0.2
+          done
+          "$BIN" ls | grep -q "release-smoke"
+          "$BIN" ls | grep "release-smoke" | grep -q "online"
+
+          "$BIN" stop release-smoke
+          for i in $(seq 1 100); do
+            if "$BIN" ls | awk '$1 == "release-smoke" && $4 == "stopped" { found=1 } END { exit(found ? 0 : 1) }'; then
+              break
+            fi
+            sleep 0.2
+          done
+          "$BIN" ls | grep "release-smoke" | grep -q "stopped"
+
+          "$BIN" delete release-smoke
+          for i in $(seq 1 100); do
+            if ! "$BIN" ls | grep -q "release-smoke"; then
+              break
+            fi
+            sleep 0.2
+          done
+          if "$BIN" ls | grep -q "release-smoke"; then
+            echo "release-smoke still present after delete" >&2
+            exit 1
+          fi
+          "$BIN" kill
+          for i in $(seq 1 100); do
+            if "$BIN" ls 2>&1 | grep -q "not running"; then
+              break
+            fi
+            sleep 0.1
+          done
+          "$BIN" ls 2>&1 | grep -q "not running"
+          passed=1
+
       - name: Check version matches tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#v}"
-          BIN_VERSION="$(./dist/moond-${{ matrix.target }} version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+          BIN_VERSION="$(./dist/moond-${{ matrix.target }} version | awk 'NR == 1 { print $2 }')"
+          MOD_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' moon.mod | head -1)"
           if [ "$BIN_VERSION" != "$TAG_VERSION" ]; then
             echo "error: binary version '$BIN_VERSION' does not match tag '$TAG_VERSION'" >&2
+            exit 1
+          fi
+          if [ "$MOD_VERSION" != "$TAG_VERSION" ]; then
+            echo "error: moon.mod version '$MOD_VERSION' does not match tag '$TAG_VERSION'" >&2
             exit 1
           fi
 
@@ -133,9 +248,14 @@ jobs:
         shell: bash
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#v}"
-          BIN_VERSION="$(./dist/moond-windows-x86_64.exe version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+          BIN_VERSION="$(./dist/moond-windows-x86_64.exe version | awk 'NR == 1 { print $2 }')"
+          MOD_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' moon.mod | head -1)"
           if [ "$BIN_VERSION" != "$TAG_VERSION" ]; then
             echo "error: binary version '$BIN_VERSION' does not match tag '$TAG_VERSION'" >&2
+            exit 1
+          fi
+          if [ "$MOD_VERSION" != "$TAG_VERSION" ]; then
+            echo "error: moon.mod version '$MOD_VERSION' does not match tag '$TAG_VERSION'" >&2
             exit 1
           fi
 
@@ -177,6 +297,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             artifacts/*.tar.gz
             artifacts/*.zip
@@ -186,7 +307,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -Eeuo pipefail
+          # The release job starts on the tag (detached HEAD). Move to the
+          # current main before editing so the final push is a fast-forward.
+          if ! git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main; then
+            echo "::error::failed to fetch origin/main for the Homebrew formula update" >&2
+            exit 1
+          fi
+          if ! git checkout -B main origin/main; then
+            echo "::error::failed to check out origin/main for the Homebrew formula update. Resolve the reported conflict, then re-run this release job." >&2
+            exit 1
+          fi
+
           TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$TAG_VERSION" == *-* ]]; then
+            echo "Prerelease $TAG_VERSION does not update the stable Homebrew formula."
+            exit 0
+          fi
+          CURRENT_FORMULA_VERSION="$(sed -n 's/^  version "\(.*\)"/\1/p' Formula/moond.rb | head -1)"
+          if [ -n "$CURRENT_FORMULA_VERSION" ] && [ "$CURRENT_FORMULA_VERSION" != "$TAG_VERSION" ]; then
+            NEWER_VERSION="$(printf '%s\n%s\n' "$CURRENT_FORMULA_VERSION" "$TAG_VERSION" | sort -V | tail -1)"
+            if [ "$NEWER_VERSION" = "$CURRENT_FORMULA_VERSION" ]; then
+              echo "Refusing to downgrade Homebrew formula from $CURRENT_FORMULA_VERSION to $TAG_VERSION."
+              exit 0
+            fi
+          fi
           sed -i 's/^  version ".*"/  version "'"${TAG_VERSION}"'"/' Formula/moond.rb
           update_sha() {
             local arch="$1" file="$2"
@@ -213,4 +358,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git commit -am "chore(formula): bump to v${TAG_VERSION}"
-          git push origin HEAD:main
+          if ! git push origin HEAD:main; then
+            echo "::error::failed to push the Homebrew formula update to main. origin/main likely advanced after checkout or the formula conflicted; re-run the release/formula update after resolving it manually." >&2
+            exit 1
+          fi

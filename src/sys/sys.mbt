@@ -11,6 +11,36 @@ extern "C" fn moond_kill(pid : Int32, sig : Int32) -> Int32 = "moond_kill"
 extern "C" fn moond_kill_group(pid : Int32, sig : Int32) -> Int32 = "moond_kill_group"
 
 ///|
+extern "C" fn moond_process_group_alive(pid : Int32) -> Int32 = "moond_process_group_alive"
+
+///|
+#borrow(data)
+extern "C" fn moond_exec_process(data : Bytes, count : Int32) -> Unit = "moond_exec_process"
+
+///|
+extern "C" fn moond_current_exe_bytes() -> Bytes = "moond_current_exe_bytes"
+
+///|
+/// Replace the current process with `argv[0]` and its arguments after placing
+/// it in its own process group. Used by the hidden worker launch path on Unix.
+pub fn exec_process(args : ArrayView[String]) -> Unit {
+  let packed = StringBuilder()
+  for arg in args {
+    packed.write_string(arg)
+    packed.write_char('\u0000')
+  }
+  moond_exec_process(@utf8.encode(packed.to_string()), args.length())
+}
+
+///|
+/// Absolute path to the current executable, or an empty string if unavailable.
+pub fn current_exe_path() -> String {
+  @utf8.decode(moond_current_exe_bytes()) catch {
+    _ => ""
+  }
+}
+
+///|
 extern "C" fn moond_process_rss_bytes(pid : Int32) -> Int64 = "moond_process_rss_bytes"
 
 ///|
@@ -40,6 +70,13 @@ pub fn kill(pid : Int32, sig : Int32) -> Int32 {
 /// Send OS signal to process group when pid is a distinct group leader, else pid.
 pub fn kill_group(pid : Int32, sig : Int32) -> Int32 {
   moond_kill_group(pid, sig)
+}
+
+///|
+/// Whether any process in the managed worker's process group is still alive.
+/// On Windows this probes the root process; tree termination is recursive.
+pub fn process_group_alive(pid : Int32) -> Bool {
+  pid > 0 && moond_process_group_alive(pid) == 1
 }
 
 ///|

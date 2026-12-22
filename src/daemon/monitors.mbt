@@ -2,25 +2,21 @@
 async fn check_health_once(health_url : String, health_tcp : String) -> Bool {
   let timeout_ms = @protocol.DEFAULT_HEALTH_TIMEOUT_MS
   if health_url.length() > 0 {
-    let ok = try {
-      @async.with_timeout(timeout_ms, async fn() {
-        let (hdr, _) = @http.get(health_url)
-        hdr.code >= 200 && hdr.code < 400
-      })
-    } catch {
+    let ok = @async.with_timeout(timeout_ms, async fn() {
+      let (hdr, _) = @http.get(health_url)
+      hdr.code >= 200 && hdr.code < 400
+    }) catch {
       _ => false
     }
     return ok
   }
   if health_tcp.length() > 0 {
-    let ok = try {
-      @async.with_timeout(timeout_ms, async fn() {
-        let addr = @socket.Addr::parse(health_tcp)
-        let conn = @socket.Tcp::connect(addr)
-        conn.close()
-        true
-      })
-    } catch {
+    let ok = @async.with_timeout(timeout_ms, async fn() {
+      let addr = @socket.Addr::parse(health_tcp)
+      let conn = @socket.Tcp::connect(addr)
+      conn.close()
+      true
+    }) catch {
       _ => false
     }
     return ok
@@ -87,6 +83,9 @@ fn DaemonState::start_metrics_and_guard_loop(self : DaemonState) -> Unit {
           }
           app.op_lock.acquire()
           defer app.op_lock.release()
+          if app.removed {
+            return
+          }
           if inst.desired_running &&
             inst.status == "online" &&
             !self.shutting_down {
@@ -141,21 +140,11 @@ fn DaemonState::start_health_check_loop(self : DaemonState) -> Unit {
           continue
         }
         app.last_health_check_ms = now
-        let ok = check_health_once(app.health_url, app.health_tcp)
+        let ok = check_health_for_app(app)
         if ok {
           app.health_failures = 0
-          for inst in app.instances {
-            if inst.status == "online" {
-              inst.health_status = "healthy"
-            }
-          }
         } else {
           app.health_failures = app.health_failures + 1
-          for inst in app.instances {
-            if inst.status == "online" {
-              inst.health_status = "unhealthy"
-            }
-          }
           let retries = if app.health_retries > 0 {
             app.health_retries
           } else {
@@ -248,17 +237,104 @@ fn DaemonState::start_cron_loop(self : DaemonState) -> Unit {
 }
 
 ///|
-async fn wait_for_readiness(app : ManagedApp, step_wait : Int32) -> Unit {
+fn expand_instance_health_target(
+  target : String,
+  app : ManagedApp,
+  inst : ManagedInstance,
+) -> String {
+  let port = worker_proxy_port(app, inst.id).to_string()
+  target
+  .split("{worker_port}")
+  .join(port)
+  .split("{port}")
+  .join(port)
+  .split("{instance}")
+  .join(inst.id.to_string())
+  .split("{id}")
+  .join(inst.id.to_string())
+}
+
+///|
+fn health_target_uses_instance_port(app : ManagedApp) -> Bool {
+  app.health_url.contains("{port}") ||
+  app.health_url.contains("{worker_port}") ||
+  app.health_tcp.contains("{port}") ||
+  app.health_tcp.contains("{worker_port}")
+}
+
+///|
+fn health_target_has_instance_placeholders(app : ManagedApp) -> Bool {
+  health_target_uses_instance_port(app) ||
+  app.health_url.contains("{instance}") ||
+  app.health_url.contains("{id}") ||
+  app.health_tcp.contains("{instance}") ||
+  app.health_tcp.contains("{id}")
+}
+
+///|
+async fn check_health_for_app(app : ManagedApp) -> Bool {
+  if !health_target_has_instance_placeholders(app) {
+    let ok = check_health_once(app.health_url, app.health_tcp)
+    for inst in app.instances {
+      if inst.status == "online" {
+        inst.health_status = if ok { "healthy" } else { "unhealthy" }
+      }
+    }
+    return ok
+  }
+  let mut all_ok = true
+  for inst in app.instances {
+    if inst.status != "online" {
+      continue
+    }
+    let url = expand_instance_health_target(app.health_url, app, inst)
+    let tcp = expand_instance_health_target(app.health_tcp, app, inst)
+    let ok = check_health_once(url, tcp)
+    inst.health_status = if ok { "healthy" } else { "unhealthy" }
+    if !ok {
+      all_ok = false
+    }
+  }
+  all_ok
+}
+
+///|
+async fn wait_for_readiness(
+  app : ManagedApp,
+  inst : ManagedInstance,
+  step_wait : Int32,
+) -> (Bool, String) {
   if app.health_url.length() == 0 && app.health_tcp.length() == 0 {
     @async.sleep(step_wait)
-    return
+    if inst.status == "errored" {
+      return (false, "instance \{inst.id} entered errored state")
+    }
+    return (true, "")
   }
+  if health_target_uses_instance_port(app) && app.proxy_port <= 0 {
+    return (
+      false, "instance health target uses {port} placeholder but proxy_port is disabled",
+    )
+  }
+  let health_url = expand_instance_health_target(app.health_url, app, inst)
+  let health_tcp = expand_instance_health_target(app.health_tcp, app, inst)
   let deadline = @async.now() +
     (if step_wait > 5000 { step_wait } else { 5000 }).to_int64()
   while @async.now() < deadline {
-    if check_health_once(app.health_url, app.health_tcp) {
-      return
+    if inst.status == "errored" {
+      return (false, "instance \{inst.id} entered errored state")
+    }
+    if check_health_once(health_url, health_tcp) {
+      if health_target_uses_instance_port(app) {
+        inst.ready = true
+        inst.health_status = "healthy"
+      }
+      return (true, "")
     }
     @async.sleep(150)
   }
+  (
+    false,
+    "instance \{inst.id} did not become healthy within the timeout (status=\{inst.status})",
+  )
 }

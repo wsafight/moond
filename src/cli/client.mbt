@@ -115,7 +115,9 @@ async fn load_config_requests(
       return None
     }
   }
-  let reqs = @protocol.parse_config_json(text, default_cwd, env_profile~) catch {
+  let absolute_config = @protocol.resolve_cwd(default_cwd, config_path)
+  let config_dir = @protocol.config_dirname(absolute_config)
+  let reqs = @protocol.parse_config_json(text, config_dir, env_profile~) catch {
     e => {
       eprintln("[moond] error: invalid config '\{config_path}': \{e}")
       return None

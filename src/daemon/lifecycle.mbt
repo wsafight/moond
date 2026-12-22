@@ -4,17 +4,28 @@ async fn DaemonState::stop_app(
   target : String,
 ) -> (Bool, String) {
   if target == "all" {
-    let all_insts : Array[ManagedInstance] = []
-    let mut count = 0
-    for _, app in self.apps {
-      app.stop_proxy()
-      for inst in app.instances {
-        all_insts.push(inst)
-      }
-      count = count + 1
+    let names : Array[String] = []
+    for name, _ in self.apps {
+      names.push(name)
     }
-    DaemonState::stop_instances_concurrent(all_insts)
-    return (true, "stopped all (\{count} app(s))")
+    let mut stopped = 0
+    let failures : Array[String] = []
+    for name in names {
+      let (ok, msg) = self.stop_app(name)
+      if ok {
+        stopped = stopped + 1
+      } else {
+        failures.push(msg)
+      }
+    }
+    if failures.length() > 0 {
+      return (
+        false,
+        "stopped \{stopped} of \{names.length()} app(s); \{failures.join("; ")}",
+      )
+    } else {
+      return (true, "stopped all (\{stopped} app(s))")
+    }
   }
   let (name, inst_id) = @protocol.parse_target(target)
   match self.apps.get(name) {
@@ -22,6 +33,9 @@ async fn DaemonState::stop_app(
     Some(app) => {
       app.op_lock.acquire()
       defer app.op_lock.release()
+      if app.removed {
+        return (false, "app '\{name}' not found")
+      }
       match inst_id {
         Some(id) =>
           if id >= 0 && id < app.instances.length() {
@@ -46,24 +60,28 @@ async fn DaemonState::restart_app(
   target : String,
 ) -> (Bool, String) {
   if target == "all" {
-    let all_insts : Array[ManagedInstance] = []
-    let mut count = 0
-    for _, app in self.apps {
-      app.stop_proxy()
-      for inst in app.instances {
-        all_insts.push(inst)
-      }
-      count = count + 1
+    let names : Array[String] = []
+    for name, _ in self.apps {
+      names.push(name)
     }
-    DaemonState::stop_instances_concurrent(all_insts)
-    for _, app in self.apps {
-      ignore(self.start_app_proxy(app))
-      for inst in app.instances {
-        self.spawn_instance_loop(app, inst)
+    let mut restarted = 0
+    let failures : Array[String] = []
+    for name in names {
+      let (ok, msg) = self.restart_app(name)
+      if ok {
+        restarted = restarted + 1
+      } else {
+        failures.push(msg)
       }
     }
-    @async.sleep(80)
-    return (true, "restarted all (\{count} app(s))")
+    if failures.length() > 0 {
+      return (
+        false,
+        "restarted \{restarted} of \{names.length()} app(s); \{failures.join("; ")}",
+      )
+    } else {
+      return (true, "restarted all (\{restarted} app(s))")
+    }
   }
   let (name, inst_id) = @protocol.parse_target(target)
   match self.apps.get(name) {
@@ -71,9 +89,23 @@ async fn DaemonState::restart_app(
     Some(app) => {
       app.op_lock.acquire()
       defer app.op_lock.release()
+      if app.removed {
+        return (false, "app '\{name}' not found")
+      }
       match inst_id {
         Some(id) =>
           if id >= 0 && id < app.instances.length() {
+            // A whole-app stop intentionally closes the listener. Restarting
+            // one instance brings it back before that instance is interrupted.
+            if app.proxy_port > 0 {
+              let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+              if !proxy_ok {
+                return (
+                  false,
+                  "restart aborted before stopping worker; proxy is unavailable: \{proxy_err}",
+                )
+              }
+            }
             let inst = app.instances[id]
             DaemonState::stop_instance(inst)
             self.spawn_instance_loop(app, inst)
@@ -83,7 +115,19 @@ async fn DaemonState::restart_app(
             (false, "instance id \{id} out of range for '\{name}'")
           }
         None => {
-          ignore(self.start_app_proxy(app))
+          // Rebuild the listener before stopping workers. If the bind fails,
+          // the existing processes are left untouched and the error states
+          // explicitly that only the proxy listener is unavailable.
+          app.stop_proxy()
+          if app.proxy_port > 0 {
+            let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+            if !proxy_ok {
+              return (
+                false,
+                "restart aborted before stopping workers; proxy is unavailable: \{proxy_err}",
+              )
+            }
+          }
           DaemonState::stop_instances_concurrent(app.instances)
           for inst in app.instances {
             self.spawn_instance_loop(app, inst)
@@ -101,10 +145,15 @@ async fn drain_instance_if_needed(
   app : ManagedApp,
   inst : ManagedInstance,
 ) -> Unit {
-  if app.proxy_port <= 0 || inst.active_conns <= 0 {
+  if app.proxy_port <= 0 {
     return
   }
+  // Remove the instance from new proxy rotation before waiting for existing
+  // connections, even when its current connection count appears to be zero.
   inst.draining = true
+  if inst.active_conns <= 0 {
+    return
+  }
   let timeout_ms = if app.drain_timeout_ms > 0 {
     app.drain_timeout_ms
   } else {
@@ -122,17 +171,25 @@ async fn wait_for_instance_ready(
   app : ManagedApp,
   inst : ManagedInstance,
   step_wait : Int32,
-) -> Unit {
+) -> (Bool, String) {
   if app.wait_ready {
-    let deadline = if step_wait > 1000 { step_wait } else { 5000 }
-    let mut waited : Int32 = 0
-    while !inst.ready && waited < deadline {
+    let deadline = @async.now() +
+      (if step_wait > 1000 { step_wait } else { 5000 }).to_int64()
+    while @async.now() < deadline {
+      if inst.ready {
+        return (true, "")
+      }
+      if inst.status == "errored" {
+        return (false, "instance \{inst.id} entered errored state")
+      }
       @async.sleep(50)
-      waited = waited + 50
     }
-    return
+    return (
+      false,
+      "instance \{inst.id} did not report ready within the timeout (status=\{inst.status})",
+    )
   }
-  wait_for_readiness(app, step_wait)
+  wait_for_readiness(app, inst, step_wait)
 }
 
 ///|
@@ -167,35 +224,63 @@ async fn DaemonState::reload_app_unlocked(
   match inst_id {
     Some(id) =>
       if id >= 0 && id < app.instances.length() {
+        if app.proxy_port > 0 {
+          let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+          if !proxy_ok {
+            return (
+              false,
+              "reload aborted before stopping workers; proxy is unavailable: \{proxy_err}",
+            )
+          }
+        }
         let inst = app.instances[id]
         drain_instance_if_needed(app, inst)
         DaemonState::stop_instance(inst)
         self.spawn_instance_loop(app, inst)
-        wait_for_instance_ready(app, inst, step_wait)
-        (true, "reloaded '\{app.name}:\{id}'")
+        let (ready, readiness_err) = wait_for_instance_ready(
+          app, inst, step_wait,
+        )
+        if ready {
+          (true, "reloaded '\{app.name}:\{id}'")
+        } else {
+          (false, "reload of '\{app.name}:\{id}' failed: \{readiness_err}")
+        }
       } else {
         (false, "instance id \{id} out of range for '\{app.name}'")
       }
     None => {
-      for i = 0; i < app.instances.length(); i = i + 1 {
+      if app.proxy_port > 0 {
+        let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+        if !proxy_ok {
+          return (
+            false,
+            "reload aborted before stopping workers; proxy is unavailable: \{proxy_err}",
+          )
+        }
+      }
+      let total = app.instances.length()
+      for i = 0; i < total; i = i + 1 {
         let inst = app.instances[i]
         drain_instance_if_needed(app, inst)
         DaemonState::stop_instance(inst)
         self.spawn_instance_loop(app, inst)
-        if i + 1 < app.instances.length() {
-          wait_for_instance_ready(app, inst, step_wait)
-        } else if app.wait_ready ||
+        let wait = if i + 1 < total ||
+          app.wait_ready ||
           app.health_url.length() > 0 ||
           app.health_tcp.length() > 0 {
-          wait_for_instance_ready(app, inst, step_wait)
+          step_wait
         } else {
-          @async.sleep(80)
+          80
+        }
+        let (ready, readiness_err) = wait_for_instance_ready(app, inst, wait)
+        if !ready {
+          return (
+            false,
+            "rolling reload '\{app.name}' stopped at \{i + 1}/\{total}: \{readiness_err}",
+          )
         }
       }
-      (
-        true,
-        "reloaded '\{app.name}' (\{app.instances.length()} instance(s) rolling)",
-      )
+      (true, "reloaded '\{app.name}' (\{total} instance(s) rolling)")
     }
   }
 }
@@ -212,10 +297,24 @@ async fn DaemonState::reload_app(
     for name, _ in self.apps {
       names.push(name)
     }
+    let mut reloaded = 0
+    let failures : Array[String] = []
     for name in names {
-      ignore(self.reload_app(name, step_wait))
+      let (ok, msg) = self.reload_app(name, step_wait)
+      if ok {
+        reloaded = reloaded + 1
+      } else {
+        failures.push(msg)
+      }
     }
-    return (true, "reloaded all (\{names.length()} app(s))")
+    if failures.length() > 0 {
+      return (
+        false,
+        "reloaded \{reloaded} of \{names.length()} app(s); \{failures.join("; ")}",
+      )
+    } else {
+      return (true, "reloaded all (\{reloaded} app(s))")
+    }
   }
   let (name, inst_id) = @protocol.parse_target(target)
   match self.apps.get(name) {
@@ -223,7 +322,11 @@ async fn DaemonState::reload_app(
     Some(app) => {
       app.op_lock.acquire()
       defer app.op_lock.release()
-      self.reload_app_unlocked(app, inst_id, step_wait)
+      if app.removed {
+        (false, "app '\{name}' not found")
+      } else {
+        self.reload_app_unlocked(app, inst_id, step_wait)
+      }
     }
   }
 }
@@ -242,11 +345,23 @@ async fn DaemonState::scale_app(
     Some(app) => {
       app.op_lock.acquire()
       defer app.op_lock.release()
+      if app.removed {
+        return (false, "app '\{name}' not found")
+      }
       let current = app.instances.length()
       if target == current {
         return (true, "app '\{name}' already has \{current} instance(s)")
       }
       if target > current {
+        if app.proxy_port > 0 {
+          let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+          if !proxy_ok {
+            return (
+              false,
+              "scale aborted before adding instances; proxy is unavailable: \{proxy_err}",
+            )
+          }
+        }
         for i = current; i < target; i = i + 1 {
           let (out_log, err_log) = resolve_instance_logs(
             self.home,
@@ -257,11 +372,13 @@ async fn DaemonState::scale_app(
           let inst : ManagedInstance = {
             id: i,
             pid: 0,
+            process_group_id: 0,
             status: "stopped",
             restarts: 0,
             started_at: 0L,
             exit_code: 0,
             desired_running: false,
+            kill_timeout_ms: app.kill_timeout_ms,
             last_cpu_ms: 0L,
             last_cpu_sample_ms: 0L,
             cpu_tenths: 0,
@@ -281,10 +398,10 @@ async fn DaemonState::scale_app(
       } else {
         let removed : Array[ManagedInstance] = []
         while app.instances.length() > target {
-          match app.instances.pop() {
-            Some(inst) => removed.push(inst)
-            None => break
-          }
+          let inst = app.instances[app.instances.length() - 1]
+          drain_instance_if_needed(app, inst)
+          ignore(app.instances.pop())
+          removed.push(inst)
         }
         DaemonState::stop_instances_concurrent(removed)
         (true, "scaled '\{name}' from \{current} to \{target} instance(s)")
@@ -300,25 +417,39 @@ async fn DaemonState::delete_app(
 ) -> (Bool, String) {
   if target == "all" {
     let names : Array[String] = []
-    let all_insts : Array[ManagedInstance] = []
-    for name, app in self.apps {
-      app.stop_proxy()
+    for name, _ in self.apps {
       names.push(name)
-      for inst in app.instances {
-        all_insts.push(inst)
+    }
+    let mut deleted = 0
+    let failures : Array[String] = []
+    for name in names {
+      let (ok, msg) = self.delete_app(name)
+      if ok {
+        deleted = deleted + 1
+      } else {
+        failures.push(msg)
       }
     }
-    DaemonState::stop_instances_concurrent(all_insts)
-    for name in names {
-      self.apps.remove(name)
+    if failures.length() > 0 {
+      return (
+        false,
+        "deleted \{deleted} of \{names.length()} app(s); \{failures.join("; ")}",
+      )
+    } else {
+      return (true, "deleted all (\{deleted} app(s))")
     }
-    return (true, "deleted all (\{names.length()} app(s))")
   }
   match self.apps.get(target) {
     None => (false, "app '\{target}' not found")
     Some(app) => {
       app.op_lock.acquire()
       defer app.op_lock.release()
+      if app.removed {
+        return (false, "app '\{target}' not found")
+      }
+      // Any operation that already captured this app waits on op_lock and
+      // must not resurrect it after it has been removed from self.apps.
+      app.removed = true
       app.stop_proxy()
       DaemonState::stop_instances_concurrent(app.instances)
       self.apps.remove(target)

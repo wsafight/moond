@@ -118,7 +118,9 @@ async fn handle_request(
         400,
         "Bad Request",
         @protocol.parse_apply_request,
-        async fn(apply_req) { state.apply_app(apply_req.app, apply_req.wait_ms) },
+        async fn(apply_req) {
+          state.apply_app(apply_req.app, apply_req.wait_ms)
+        },
       )
     (@http.Post, "/apps/stop") =>
       handle_json_post(
@@ -212,7 +214,7 @@ async fn handle_request(
 }
 
 ///|
-pub async fn run_daemon(detach : Bool) -> Unit {
+pub async fn run_daemon(detach : Bool) -> Int32 {
   if detach {
     ignore(@sys.setsid())
   }
@@ -221,6 +223,39 @@ pub async fn run_daemon(detach : Bool) -> Unit {
   let port = @protocol.moond_port()
   @fs.mkdir(home, recursive=true, allow_existing=true)
   @fs.mkdir(@protocol.logs_dir(home), recursive=true, allow_existing=true)
+  @fs.chmod(home, 0o700) catch {
+    _ => ()
+  }
+  @fs.chmod(@protocol.logs_dir(home), 0o700) catch {
+    _ => ()
+  }
+  let lock_path = "\{home}/daemon.lock"
+  let lock_file = @fs.open(
+    lock_path,
+    mode=@fs.ReadWrite,
+    create_mode=@fs.CreateOrTruncate,
+    permission=0o600,
+  ) catch {
+    e => {
+      println("[moond] failed to open daemon lock \{lock_path}: \{e}")
+      return 1
+    }
+  }
+  defer lock_file.close()
+  let locked = lock_file.try_lock(@fs.Exclusive) catch {
+    e => {
+      println("[moond] failed to lock \{lock_path}: \{e}")
+      false
+    }
+  }
+  if !locked {
+    println("[moond] another daemon is already using \{home}")
+    return 1
+  }
+  defer lock_file.unlock()
+  @fs.chmod(lock_path, 0o600) catch {
+    _ => ()
+  }
   let pid_file = @protocol.daemon_pid_file(home)
   let token_file = @protocol.daemon_token_file(home)
   let sock_file = @protocol.socket_file(home)
@@ -242,14 +277,23 @@ pub async fn run_daemon(detach : Bool) -> Unit {
     pid_tmp,
     "\{@sys.getpid()}\n",
     create_mode=@fs.CreateOrTruncate,
+    permission=0o600,
   )
   @fs.rename(pid_tmp, pid_file, replace=true)
+  @fs.chmod(pid_file, 0o600) catch {
+    _ => ()
+  }
   @async.with_task_group(async fn(group) {
     let state : DaemonState = {
       home,
       port,
       token,
       apps: Map([]),
+      worker_launcher: if @sys.platform_name() == "windows" {
+        ""
+      } else {
+        @sys.current_exe_path()
+      },
       shutting_down: false,
       group,
     }
@@ -274,4 +318,5 @@ pub async fn run_daemon(detach : Bool) -> Unit {
       allow_failure=true,
     )
   })
+  0
 }

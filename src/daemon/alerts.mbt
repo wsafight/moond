@@ -21,20 +21,34 @@ fn format_prometheus_metrics(apps : Array[@protocol.AppInfo]) -> String {
   sb.write_string("# HELP moond_up Whether the moond daemon is running.\n")
   sb.write_string("# TYPE moond_up gauge\n")
   sb.write_string("moond_up 1\n")
-  sb.write_string("# HELP moond_apps_total Total number of managed applications.\n")
+  sb.write_string(
+    "# HELP moond_apps_total Total number of managed applications.\n",
+  )
   sb.write_string("# TYPE moond_apps_total gauge\n")
   sb.write_string("moond_apps_total \{apps.length()}\n")
-  sb.write_string("# HELP moond_instance_up Whether an instance is online (1) or not (0).\n")
+  sb.write_string(
+    "# HELP moond_instance_up Whether an instance is online (1) or not (0).\n",
+  )
   sb.write_string("# TYPE moond_instance_up gauge\n")
-  sb.write_string("# HELP moond_instance_restarts_total Total restart count for an instance.\n")
+  sb.write_string(
+    "# HELP moond_instance_restarts_total Total restart count for an instance.\n",
+  )
   sb.write_string("# TYPE moond_instance_restarts_total counter\n")
-  sb.write_string("# HELP moond_instance_memory_bytes Resident set size in bytes.\n")
+  sb.write_string(
+    "# HELP moond_instance_memory_bytes Resident set size in bytes.\n",
+  )
   sb.write_string("# TYPE moond_instance_memory_bytes gauge\n")
-  sb.write_string("# HELP moond_instance_cpu_percent Current CPU usage percentage.\n")
+  sb.write_string(
+    "# HELP moond_instance_cpu_percent Current CPU usage percentage.\n",
+  )
   sb.write_string("# TYPE moond_instance_cpu_percent gauge\n")
-  sb.write_string("# HELP moond_instance_health Instance health (1=healthy, 0=unhealthy, -1=none).\n")
+  sb.write_string(
+    "# HELP moond_instance_health Instance health (1=healthy, 0=unhealthy, -1=none).\n",
+  )
   sb.write_string("# TYPE moond_instance_health gauge\n")
-  sb.write_string("# HELP moond_instance_active_connections Active TCP proxy connections.\n")
+  sb.write_string(
+    "# HELP moond_instance_active_connections Active TCP proxy connections.\n",
+  )
   sb.write_string("# TYPE moond_instance_active_connections gauge\n")
   for app in apps {
     let app_lbl = prom_escape(app.name)
@@ -97,7 +111,10 @@ fn DaemonState::fire_alert(
         @async.with_timeout(3000, async fn() {
           ignore(@http.post_json(webhook, json_payload))
         }) catch {
-          _ => ()
+          e =>
+            eprintln(
+              "[moond] alert webhook failed for '\{app_name}' event '\{event}': \{e}",
+            )
         },
       )
     }
@@ -107,21 +124,37 @@ fn DaemonState::fire_alert(
       env["MOOND_APP_NAME"] = app_name
       env["MOOND_INSTANCE_ID"] = "\{inst_id}"
       env["MOOND_DETAIL"] = detail
-      let shell_args : Array[String] = ["-c", cmd]
-      ignore(
+      let windows = @sys.platform_name() == "windows"
+      let shell_program = if windows { "cmd.exe" } else { "/bin/sh" }
+      let shell_args : Array[String] = if windows {
+        ["/C", cmd]
+      } else {
+        ["-c", cmd]
+      }
+      let run_result : @process.ProcessResult? = Some(
         @async.with_timeout(5000, async fn() {
-          ignore(
-            @process.run(
-              "/bin/sh",
-              shell_args,
-              extra_env=env,
-              inherit_env=true,
-            ),
+          @process.run(
+            shell_program,
+            shell_args,
+            extra_env=env,
+            inherit_env=true,
           )
-        }) catch {
-          _ => ()
-        },
-      )
+        }),
+      ) catch {
+        e => {
+          eprintln(
+            "[moond] alert command failed to start or timed out for '\{app_name}' event '\{event}': \{e}",
+          )
+          None
+        }
+      }
+      match run_result {
+        Some(result) if result.exit_code != 0 =>
+          eprintln(
+            "[moond] alert command exited with code \{result.exit_code} for '\{app_name}' event '\{event}'",
+          )
+        _ => ()
+      }
     }
   })
 }

@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <moonbit.h>
@@ -35,6 +36,34 @@ int32_t moond_kill(int32_t pid, int32_t sig) {
   return ok ? 0 : -1;
 }
 
+static int win_descendant_alive(DWORD parent_pid);
+
+static int win_descendant_alive(DWORD parent_pid) {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return 0;
+  PROCESSENTRY32 pe;
+  pe.dwSize = sizeof(pe);
+  int alive = 0;
+  if (Process32First(snap, &pe)) {
+    do {
+      if (pe.th32ParentProcessID == parent_pid && pe.th32ProcessID != parent_pid) {
+        if (moond_kill((int32_t)pe.th32ProcessID, 0) == 0 ||
+            win_descendant_alive(pe.th32ProcessID)) {
+          alive = 1;
+          break;
+        }
+      }
+    } while (Process32Next(snap, &pe));
+  }
+  CloseHandle(snap);
+  return alive;
+}
+
+static int win_process_tree_alive(DWORD root_pid) {
+  if (moond_kill((int32_t)root_pid, 0) == 0) return 1;
+  return win_descendant_alive(root_pid);
+}
+
 static void win_kill_tree(DWORD root_pid) {
   HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snap != INVALID_HANDLE_VALUE) {
@@ -59,17 +88,31 @@ static void win_kill_tree(DWORD root_pid) {
 MOONBIT_FFI_EXPORT
 int32_t moond_kill_group(int32_t pid, int32_t sig) {
   if (pid <= 0) return -1;
-  if (sig == 0) return moond_kill(pid, 0);
-  HANDLE probe = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
-  if (!probe) return -1;
-  DWORD code = 0;
-  if (!GetExitCodeProcess(probe, &code) || code != STILL_ACTIVE) {
-    CloseHandle(probe);
-    return -1;
-  }
-  CloseHandle(probe);
+  if (sig == 0) return win_process_tree_alive((DWORD)pid) ? 0 : -1;
+  // The root may already have exited while orphaned descendants remain. Their
+  // parent PID still identifies the tree, so do not require a live root here.
+  if (!win_process_tree_alive((DWORD)pid)) return -1;
   win_kill_tree((DWORD)pid);
   return 0;
+}
+
+MOONBIT_FFI_EXPORT
+int32_t moond_process_group_alive(int32_t pid) {
+  if (pid <= 0) return 0;
+  return win_process_tree_alive((DWORD)pid) ? 1 : 0;
+}
+
+MOONBIT_FFI_EXPORT
+void moond_exec_process(moonbit_bytes_t data, int32_t count) {
+  (void)data;
+  (void)count;
+  ExitProcess(127);
+}
+
+MOONBIT_FFI_EXPORT
+moonbit_bytes_t moond_current_exe_bytes(void) {
+  moonbit_bytes_t empty = moonbit_make_bytes_raw(0);
+  return empty;
 }
 
 MOONBIT_FFI_EXPORT
@@ -139,12 +182,68 @@ int32_t moond_kill(int32_t pid, int32_t sig) {
 MOONBIT_FFI_EXPORT
 int32_t moond_kill_group(int32_t pid, int32_t sig) {
   if (pid <= 0) return -1;
-  pid_t pgid = getpgid((pid_t)pid);
   pid_t self_pgid = getpgrp();
-  if (pgid > 0 && pgid == (pid_t)pid && pgid != self_pgid) {
-    return (int32_t)kill(-pgid, (int)sig);
+  // The group leader may already have exited while a descendant retains the
+  // group. Signal the group by its ID even when getpgid(pid) no longer works.
+  if ((pid_t)pid != self_pgid && kill(-(pid_t)pid, (int)sig) == 0) {
+    return 0;
   }
   return (int32_t)kill((pid_t)pid, (int)sig);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t moond_process_group_alive(int32_t pid) {
+  if (pid <= 0 || (pid_t)pid == getpgrp()) return 0;
+  if (kill(-(pid_t)pid, 0) == 0) return 1;
+  return 0;
+}
+
+MOONBIT_FFI_EXPORT
+void moond_exec_process(moonbit_bytes_t data, int32_t count) {
+  if (count <= 0) {
+    _exit(127);
+  }
+  char *buffer = (char *)data;
+  char **argv = (char **)calloc((size_t)count + 1, sizeof(char *));
+  if (argv == NULL) {
+    _exit(127);
+  }
+  size_t offset = 0;
+  for (int32_t i = 0; i < count; i++) {
+    argv[i] = buffer + offset;
+    offset += strlen(buffer + offset) + 1;
+  }
+  argv[count] = NULL;
+  // The launcher is still the direct child here, before exec. Creating its
+  // own group makes all descendants manageable without changing the PID.
+  (void)setpgid(0, 0);
+  execvp(argv[0], argv);
+  perror("moond: exec worker");
+  free(argv);
+  _exit(127);
+}
+
+MOONBIT_FFI_EXPORT
+moonbit_bytes_t moond_current_exe_bytes(void) {
+  char path[4096];
+  ssize_t len = -1;
+#if defined(__APPLE__)
+  int ret = proc_pidpath(getpid(), path, sizeof(path));
+  if (ret > 0) {
+    len = (ssize_t)ret;
+  }
+#elif defined(__linux__)
+  len = readlink("/proc/self/exe", path, sizeof(path) - 1);
+  if (len > 0) {
+    path[len] = '\0';
+  }
+#endif
+  if (len <= 0) {
+    return moonbit_make_bytes_raw(0);
+  }
+  moonbit_bytes_t result = moonbit_make_bytes_raw((int32_t)len);
+  memcpy(result, path, (size_t)len);
+  return result;
 }
 
 #if defined(__APPLE__)

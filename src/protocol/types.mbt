@@ -149,8 +149,16 @@ pub(all) struct AppsResponse {
 
 ///|
 #derive(ToJson, FromJson)
+pub(all) struct SavedInstance {
+  desired_running : Bool
+  status : String
+}
+
+///|
+#derive(ToJson, FromJson)
 pub(all) struct SavedState {
   apps : Array[StartRequest]
+  instance_states : Map[String, Array[SavedInstance]]?
 }
 
 ///|
@@ -206,7 +214,7 @@ pub fn parse_apply_request(raw : Bytes) -> ApplyRequest raise {
         Some(_) => @json.from_json(json)
         None => {
           let app : StartRequest = @json.from_json(json)
-          { app, wait_ms: 300 }
+          { app, wait_ms: 300, }
         }
       }
     _ => @json.from_json(json)

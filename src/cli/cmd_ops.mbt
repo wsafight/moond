@@ -1,20 +1,50 @@
 ///|
-async fn cmd_reload(args : ArrayView[String]) -> Int32 {
-  if args.length() < 1 {
-    eprintln(
-      "error: missing app name or config file. Usage: moond reload <name|config.json> [--only <name>] [--wait <ms>]",
-    )
-    return 1
+fn option_value_available(args : ArrayView[String], index : Int32) -> Bool {
+  if index + 1 >= args.length() {
+    return false
   }
-  let target = args[0]
+  let value = args[index + 1]
+  // A single-dash value such as `-project` is a legitimate directory, profile
+  // name, or app name. Double-dash tokens are treated as options rather than
+  // silently consumed as missing values.
+  if value.length() == 0 || value == "--" || value.has_prefix("--") {
+    return false
+  }
+  true
+}
+
+///|
+fn required_option_value(args : ArrayView[String], index : Int32) -> String? {
+  if !option_value_available(args, index) {
+    return None
+  }
+  Some(args[index + 1])
+}
+
+///|
+async fn cmd_reload(args : ArrayView[String]) -> Int32 {
+  let mut target = ""
   let mut wait_ms : Int32 = 300
   let mut only_name = ""
-  let mut i = 1
+  let mut env_profile = ""
+  let mut options_done = false
+  let mut i = 0
   while i < args.length() {
-    if (args[i] == "--wait" || args[i] == "--wait-ms") && i + 1 < args.length() {
-      let parsed = @string.parse_int(args[i + 1]) catch {
+    let arg = args[i]
+    if !options_done && arg == "--" {
+      options_done = true
+      i = i + 1
+    } else if !options_done && (arg == "--wait" || arg == "--wait-ms") {
+      let raw = match required_option_value(args, i) {
+        Some(value) => value
+        None => {
+          eprintln("[moond] error: option '\{arg}' requires a value")
+          return 1
+        }
+      }
+      let parsed = @string.parse_int(raw) catch {
         _ => {
-          eprintln("[moond] error: invalid --wait value '\{args[i + 1]}'")
+          eprintln("[moond] error: invalid --wait value '\{raw}'")
           return 1
         }
       }
@@ -24,12 +54,46 @@ async fn cmd_reload(args : ArrayView[String]) -> Int32 {
       }
       wait_ms = parsed
       i = i + 2
-    } else if args[i] == "--only" && i + 1 < args.length() {
-      only_name = args[i + 1]
+    } else if !options_done && arg == "--only" {
+      only_name = match required_option_value(args, i) {
+        Some(value) => value
+        None => {
+          eprintln("[moond] error: option '--only' requires an app name")
+          return 1
+        }
+      }
       i = i + 2
+    } else if !options_done && (arg == "--env" || arg == "-e") {
+      env_profile = match required_option_value(args, i) {
+        Some(value) => value
+        None => {
+          eprintln("[moond] error: option '\{arg}' requires a profile name")
+          return 1
+        }
+      }
+      i = i + 2
+    } else if !options_done && arg.has_prefix("--") {
+      eprintln("[moond] error: unknown option '\{arg}'")
+      return 1
+    } else if !options_done &&
+      target.length() > 0 &&
+      arg.has_prefix("-") &&
+      arg != "-" {
+      eprintln("[moond] error: unknown option '\{arg}'")
+      return 1
+    } else if target.length() > 0 {
+      eprintln("[moond] error: unexpected argument '\{arg}'")
+      return 1
     } else {
+      target = arg
       i = i + 1
     }
+  }
+  if target.length() == 0 {
+    eprintln(
+      "error: missing app name or config file. Usage: moond reload <name|config.json> [--only <name>] [--wait <ms>]",
+    )
+    return 1
   }
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
@@ -38,7 +102,8 @@ async fn cmd_reload(args : ArrayView[String]) -> Int32 {
   }
   if target.has_suffix(".json") {
     let default_cwd = @env.current_dir().unwrap_or(".")
-    let reqs = match load_config_requests(target, default_cwd, "", only_name) {
+    let reqs = match
+      load_config_requests(target, default_cwd, env_profile, only_name) {
       Some(r) => r
       None => return 1
     }
@@ -100,22 +165,59 @@ async fn cmd_simple_name_action(
   path : String,
   args : ArrayView[String],
 ) -> Int32 {
-  if args.length() < 1 {
+  let mut target = ""
+  let mut only_name = ""
+  let mut env_profile = ""
+  let mut options_done = false
+  let mut i = 0
+  while i < args.length() {
+    let arg = args[i]
+    if !options_done && arg == "--" {
+      options_done = true
+      i = i + 1
+    } else if !options_done && arg == "--only" {
+      only_name = match required_option_value(args, i) {
+        Some(value) => value
+        None => {
+          eprintln("[moond] error: option '--only' requires an app name")
+          return 1
+        }
+      }
+      i = i + 2
+    } else if !options_done && (arg == "--env" || arg == "-e") {
+      env_profile = match required_option_value(args, i) {
+        Some(value) => value
+        None => {
+          eprintln("[moond] error: option '\{arg}' requires a profile name")
+          return 1
+        }
+      }
+      i = i + 2
+    } else if !options_done && arg.has_prefix("--") {
+      eprintln("[moond] error: unknown option '\{arg}'")
+      return 1
+    } else if !options_done &&
+      target.length() > 0 &&
+      arg.has_prefix("-") &&
+      arg != "-" {
+      eprintln("[moond] error: unknown option '\{arg}'")
+      return 1
+    } else if target.length() > 0 {
+      eprintln("[moond] error: unexpected argument '\{arg}'")
+      return 1
+    } else {
+      // Unknown dash tokens are accepted as the target when none was supplied,
+      // because validated app names may begin with a single `-`. `--` remains
+      // available for targets that look like known options.
+      target = arg
+      i = i + 1
+    }
+  }
+  if target.length() == 0 {
     eprintln(
       "error: missing app name or config file. Usage: moond \{action} <name|config.json> [--only <name>]",
     )
     return 1
-  }
-  let target = args[0]
-  let mut only_name = ""
-  let mut i = 1
-  while i < args.length() {
-    if args[i] == "--only" && i + 1 < args.length() {
-      only_name = args[i + 1]
-      i = i + 2
-    } else {
-      i = i + 1
-    }
   }
   let port = @protocol.moond_port()
   if !is_daemon_online(port) {
@@ -124,7 +226,8 @@ async fn cmd_simple_name_action(
   }
   if target.has_suffix(".json") {
     let default_cwd = @env.current_dir().unwrap_or(".")
-    let reqs = match load_config_requests(target, default_cwd, "", only_name) {
+    let reqs = match
+      load_config_requests(target, default_cwd, env_profile, only_name) {
       Some(r) => r
       None => return 1
     }

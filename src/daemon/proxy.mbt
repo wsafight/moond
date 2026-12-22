@@ -38,20 +38,11 @@ fn collect_proxy_targets(app : ManagedApp) -> Array[(ManagedInstance, Int32)] {
 }
 
 ///|
-async fn read_with_idle_timeout(
-  sock : @socket.Tcp,
-  idle_ms : Int32,
-) -> Bytes? {
+async fn read_with_idle_timeout(sock : @socket.Tcp, idle_ms : Int32) -> Bytes? {
   if idle_ms <= 0 {
     return sock.read() catch { _ => None }
   }
-  try {
-    @async.with_timeout(idle_ms, async fn() {
-      sock.read() catch {
-        _ => None
-      }
-    })
-  } catch {
+  @async.with_timeout(idle_ms, async fn() { sock.read() catch { _ => None } }) catch {
     _ => None
   }
 }
@@ -98,11 +89,49 @@ async fn relay_tcp_bidirectional(
 }
 
 ///|
+/// Reserve one app-level connection slot before the first await (TCP connect),
+/// otherwise concurrent accepts can all observe the same pre-connect count and
+/// overshoot `proxy_max_conns`. `proxy_max_conns <= 0` means unlimited and does
+/// not modify the counter.
+fn try_reserve_proxy_slot(app : ManagedApp) -> Bool {
+  if app.proxy_max_conns <= 0 {
+    return true
+  }
+  if app.proxy_active_conns >= app.proxy_max_conns {
+    return false
+  }
+  app.proxy_active_conns = app.proxy_active_conns + 1
+  true
+}
+
+///|
+fn release_proxy_app_slot(app : ManagedApp) -> Unit {
+  app.proxy_active_conns = if app.proxy_active_conns > 0 {
+    app.proxy_active_conns - 1
+  } else {
+    0
+  }
+}
+
+///|
+fn release_proxy_instance_slot(inst : ManagedInstance) -> Unit {
+  inst.active_conns = if inst.active_conns > 0 {
+    inst.active_conns - 1
+  } else {
+    0
+  }
+}
+
+///|
 async fn handle_proxy_client(app : ManagedApp, client : @socket.Tcp) -> Unit {
   defer client.close()
-  if app.proxy_max_conns > 0 && app.proxy_active_conns >= app.proxy_max_conns {
+  // Capture whether this call reserved a slot: configuration may be reloaded
+  // while connecting, and the matching release must still happen exactly once.
+  let reserved = app.proxy_max_conns > 0
+  if !try_reserve_proxy_slot(app) {
     return
   }
+  defer (if reserved { release_proxy_app_slot(app) })
   let targets = collect_proxy_targets(app)
   if targets.length() == 0 {
     return
@@ -112,30 +141,20 @@ async fn handle_proxy_client(app : ManagedApp, client : @socket.Tcp) -> Unit {
   app.proxy_rr = (app.proxy_rr + 1) & 0x3fffffff
   for attempt = 0; attempt < n; attempt = attempt + 1 {
     let (inst, port) = targets[(start + attempt) % n]
-    let upstream_opt : @socket.Tcp? = try {
-      @async.with_timeout(1500, async fn() {
-        let addr = @socket.Addr::parse("127.0.0.1:\{port}")
-        Some(@socket.Tcp::connect(addr))
-      })
-    } catch {
+    let upstream_opt : @socket.Tcp? = @async.with_timeout(1500, async fn() {
+      let addr = @socket.Addr::parse("127.0.0.1:\{port}")
+      Some(@socket.Tcp::connect(addr))
+    }) catch {
       _ => None
     }
     match upstream_opt {
       Some(upstream) => {
-        app.proxy_active_conns = app.proxy_active_conns + 1
+        // Instance counters only describe established upstream connections;
+        // the app-level slot is already held during all connect attempts.
         inst.active_conns = inst.active_conns + 1
         defer {
           upstream.close()
-          inst.active_conns = if inst.active_conns > 0 {
-            inst.active_conns - 1
-          } else {
-            0
-          }
-          app.proxy_active_conns = if app.proxy_active_conns > 0 {
-            app.proxy_active_conns - 1
-          } else {
-            0
-          }
+          release_proxy_instance_slot(inst)
         }
         relay_tcp_bidirectional(client, upstream, app.proxy_idle_ms)
         return
@@ -186,14 +205,16 @@ async fn DaemonState::start_app_proxy(
 
 ///|
 async fn ManagedApp::stop_proxy(self : ManagedApp) -> Unit nocancel {
-  match self.proxy_server {
-    Some(server) => {
-      server.close()
-      self.proxy_server = None
-    }
-    None => ()
-  }
-  match self.proxy_task {
+  // Take both handles before awaiting so concurrent cleanup cannot wait on the
+  // same task or close the server while AcceptEx cancellation still needs it.
+  let server = self.proxy_server
+  let task = self.proxy_task
+  self.proxy_server = None
+  self.proxy_task = None
+  // On Windows, cancelling a pending AcceptEx requires the listening socket to
+  // remain open. Closing it first makes CancelIoEx fail and can leave the
+  // coroutine waiting for an IOCP completion that was detached from the loop.
+  match task {
     Some(task) => {
       task.cancel()
       @async.protect_from_cancel(async fn() {
@@ -201,8 +222,11 @@ async fn ManagedApp::stop_proxy(self : ManagedApp) -> Unit nocancel {
       }) catch {
         _ => ()
       }
-      self.proxy_task = None
     }
+    None => ()
+  }
+  match server {
+    Some(server) => server.close()
     None => ()
   }
 }

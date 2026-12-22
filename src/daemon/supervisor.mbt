@@ -18,6 +18,69 @@ fn compute_backoff_ms(base_ms : Int32, consecutive_restarts : Int32) -> Int32 {
 }
 
 ///|
+/// Terminate every descendant in a worker's Unix process group / Windows
+/// process tree. The ID is retained after the direct child exits, so this also
+/// covers a supervisor that is currently sleeping between restart attempts.
+async fn terminate_worker_group(
+  group_id : Int32,
+  timeout_ms : Int32,
+) -> Unit nocancel {
+  if group_id <= 0 || !@sys.process_group_alive(group_id) {
+    return
+  }
+  ignore(@sys.kill_group(group_id, @sys.SIGTERM))
+  let timeout = if timeout_ms > 0 {
+    timeout_ms
+  } else {
+    @protocol.DEFAULT_KILL_TIMEOUT_MS
+  }
+  let deadline = @async.now() + timeout.to_int64()
+  @async.protect_from_cancel(async fn() {
+    while @sys.process_group_alive(group_id) && @async.now() < deadline {
+      @async.sleep(50)
+    }
+  }) catch {
+    _ => ()
+  }
+  if @sys.process_group_alive(group_id) {
+    ignore(@sys.kill_group(group_id, @sys.SIGKILL))
+  }
+}
+
+///|
+/// Wait briefly after SIGKILL and after the direct child has been reaped.
+/// A group can remain visible as a zombie until that final wait, so checking
+/// only immediately after kill can report success while descendants are still
+/// exiting. Returns false if the bounded settle wait expired.
+async fn settle_worker_group(
+  group_id : Int32,
+  timeout_ms : Int32,
+) -> Bool nocancel {
+  if group_id <= 0 || !@sys.process_group_alive(group_id) {
+    return true
+  }
+  let settle_ms = if timeout_ms > 0 && timeout_ms < 1000 {
+    timeout_ms
+  } else {
+    1000
+  }
+  let deadline = @async.now() + settle_ms.to_int64()
+  @async.protect_from_cancel(async fn() {
+    while @sys.process_group_alive(group_id) && @async.now() < deadline {
+      @async.sleep(20)
+    }
+  }) catch {
+    _ => ()
+  }
+  if @sys.process_group_alive(group_id) {
+    ignore(@sys.kill_group(group_id, @sys.SIGKILL))
+    false
+  } else {
+    true
+  }
+}
+
+///|
 fn DaemonState::spawn_instance_loop(
   self : DaemonState,
   app : ManagedApp,
@@ -81,6 +144,33 @@ fn DaemonState::spawn_instance_loop(
       } else {
         @protocol.DEFAULT_KILL_TIMEOUT_MS
       }
+      inst.kill_timeout_ms = kill_timeout
+      if inst.process_group_id > 0 {
+        let old_group_id = inst.process_group_id
+        terminate_worker_group(old_group_id, kill_timeout)
+        if !settle_worker_group(old_group_id, kill_timeout) {
+          // Never overwrite the only ID that can still clean up an old group.
+          inst.status = "errored"
+          inst.desired_running = false
+          self.fire_alert(
+            app,
+            inst.id,
+            "crash_errored",
+            "previous process group \{old_group_id} did not exit; restart aborted",
+          )
+          break
+        }
+        inst.process_group_id = 0
+      }
+      let mut spawn_cmd = app.cmd
+      let mut spawn_args = app.args
+      if self.worker_launcher.length() > 0 && @sys.platform_name() != "windows" {
+        spawn_cmd = self.worker_launcher
+        spawn_args = ["__exec", app.cmd]
+        for arg in app.args {
+          spawn_args.push(arg)
+        }
+      }
       let run_result = @async.handle_cancellation(async fn() {
         @async.with_task_group(async fn(sub_group) {
           if app.log_time {
@@ -94,8 +184,8 @@ fn DaemonState::spawn_instance_loop(
             })
             let proc = @process.spawn(
               sub_group,
-              app.cmd,
-              app.args,
+              spawn_cmd,
+              spawn_args,
               extra_env~,
               inherit_env=true,
               cwd=app.cwd,
@@ -106,6 +196,7 @@ fn DaemonState::spawn_instance_loop(
               accepted_exit_code=fn(_) { true },
             )
             inst.pid = proc.pid
+            inst.process_group_id = proc.pid
             inst.status = "online"
             run_started = @async.now()
             inst.started_at = run_started
@@ -115,8 +206,8 @@ fn DaemonState::spawn_instance_loop(
           } else {
             let proc = @process.spawn(
               sub_group,
-              app.cmd,
-              app.args,
+              spawn_cmd,
+              spawn_args,
               extra_env~,
               inherit_env=true,
               cwd=app.cwd,
@@ -127,6 +218,7 @@ fn DaemonState::spawn_instance_loop(
               accepted_exit_code=fn(_) { true },
             )
             inst.pid = proc.pid
+            inst.process_group_id = proc.pid
             inst.status = "online"
             run_started = @async.now()
             inst.started_at = run_started
@@ -179,14 +271,44 @@ fn DaemonState::spawn_instance_loop(
 }
 
 ///|
-async fn DaemonState::stop_instance(inst : ManagedInstance) -> Unit nocancel {
+/// Remove the instance from new proxy rotations before sending signals. The
+/// status remains online until process cleanup finishes, so draining is the
+/// gate that immediately stops new traffic while existing connections settle.
+fn begin_instance_stop(inst : ManagedInstance) -> Unit {
   inst.desired_running = false
-  if inst.pid > 0 {
-    ignore(@sys.kill_group(inst.pid, @sys.SIGTERM))
+  inst.draining = true
+  inst.ready = false
+}
+
+///|
+async fn DaemonState::stop_instance(inst : ManagedInstance) -> Unit nocancel {
+  begin_instance_stop(inst)
+  let direct_pid = inst.pid
+  let group_id = if inst.process_group_id > 0 {
+    inst.process_group_id
+  } else {
+    direct_pid
   }
+  let timeout = if inst.kill_timeout_ms > 0 {
+    inst.kill_timeout_ms
+  } else {
+    @protocol.DEFAULT_KILL_TIMEOUT_MS
+  }
+  terminate_worker_group(group_id, timeout)
+  ignore(settle_worker_group(group_id, timeout))
   match inst.task {
     Some(task) => {
-      task.cancel()
+      let task_done = try {
+        match task.try_wait() {
+          Some(_) => true
+          None => false
+        }
+      } catch {
+        _ => true
+      }
+      if !task_done {
+        task.cancel()
+      }
       @async.protect_from_cancel(async fn() {
         ignore(task.wait() catch { _ => () })
       }) catch {
@@ -195,6 +317,21 @@ async fn DaemonState::stop_instance(inst : ManagedInstance) -> Unit nocancel {
       inst.task = None
     }
     None => ()
+  }
+  // Closing the small spawn/cancellation race: if the task started another
+  // child after the initial snapshot, clean up that group as well.
+  let final_group_id = inst.process_group_id
+  if final_group_id > 0 && final_group_id != group_id {
+    terminate_worker_group(final_group_id, timeout)
+    ignore(settle_worker_group(final_group_id, timeout))
+  }
+  let tracked_group_id = if final_group_id > 0 {
+    final_group_id
+  } else {
+    group_id
+  }
+  if !@sys.process_group_alive(tracked_group_id) {
+    inst.process_group_id = 0
   }
   inst.pid = 0
   inst.cpu_tenths = 0

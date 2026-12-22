@@ -148,7 +148,7 @@ test "parse_config_json parses object with apps and applies defaults" {
   assert_eq(web.max_log_bytes, 2048L)
 
   let worker = reqs[1]
-  assert_eq(worker.name, "./worker.exe")
+  assert_eq(worker.name, "worker.exe")
   assert_eq(worker.cwd, "/default/dir")
   assert_eq(worker.instances, 1)
   assert_eq(worker.max_restarts, @protocol.DEFAULT_MAX_RESTARTS)
@@ -184,27 +184,32 @@ test "parse_config_json rejects malformed or incomplete configs" {
 }
 
 ///|
-test "parse_config_json allows empty apps array and ignores non-string env/args" {
+test "parse_config_json allows empty apps array and rejects non-string env/args" {
   let empty_reqs = @protocol.parse_config_json("{\"apps\": []}", ".")
   assert_eq(empty_reqs.length(), 0)
 
-  let mixed =
-    #|{
-    #|  "apps": [
-    #|    {
-    #|      "name": "mixed",
-    #|      "cmd": "/bin/echo",
-    #|      "args": ["ok", 123, true],
-    #|      "env": { "STR": "yes", "NUM": 42 }
-    #|    }
-    #|  ]
-    #|}
-  let reqs = @protocol.parse_config_json(mixed, ".")
-  assert_eq(reqs.length(), 1)
-  assert_eq(reqs[0].args.length(), 1)
-  assert_eq(reqs[0].args[0], "ok")
-  assert_eq(reqs[0].env.get("STR"), Some("yes"))
-  assert_eq(reqs[0].env.get("NUM"), None)
+  let bad_cases = [
+    (
+      "{\"apps\":[{\"name\":\"mixed\",\"cmd\":\"/bin/echo\",\"args\":[\"ok\",123]}]}",
+      "args",
+    ),
+    (
+      "{\"apps\":[{\"name\":\"mixed\",\"cmd\":\"/bin/echo\",\"env\":{\"STR\":\"yes\",\"NUM\":42}}]}",
+      "env.NUM",
+    ),
+  ]
+  for pair in bad_cases {
+    let mut failed = false
+    let mut message = ""
+    ignore(@protocol.parse_config_json(pair.0, ".")) catch {
+      e => {
+        failed = true
+        message = "\{e}"
+      }
+    }
+    assert_true(failed)
+    assert_true(message.contains(pair.1))
+  }
 }
 
 ///|
@@ -274,7 +279,7 @@ test "parse_memory_bytes handles K/M/G suffixes and invalid values" {
     @protocol.parse_memory_bytes("2G"),
     Some(2L * 1024L * 1024L * 1024L),
   )
-  assert_eq(@protocol.parse_memory_bytes("0M"), None)
+  assert_eq(@protocol.parse_memory_bytes("0M"), Some(0L))
   assert_eq(@protocol.parse_memory_bytes("-5M"), None)
   assert_eq(@protocol.parse_memory_bytes("abc"), None)
 }
@@ -344,7 +349,10 @@ test "parse_memory_bytes handles whitespace, B suffix, and malformed input" {
   assert_eq(@protocol.parse_memory_bytes("512 M"), Some(512L * 1024L * 1024L))
   assert_eq(@protocol.parse_memory_bytes("1024B"), Some(1024L))
   assert_eq(@protocol.parse_memory_bytes("100b"), Some(100L))
-  assert_eq(@protocol.parse_memory_bytes("3g"), Some(3L * 1024L * 1024L * 1024L))
+  assert_eq(
+    @protocol.parse_memory_bytes("3g"),
+    Some(3L * 1024L * 1024L * 1024L),
+  )
   assert_eq(@protocol.parse_memory_bytes("1k"), Some(1024L))
   assert_eq(@protocol.parse_memory_bytes(""), None)
   assert_eq(@protocol.parse_memory_bytes("   "), None)
@@ -352,7 +360,8 @@ test "parse_memory_bytes handles whitespace, B suffix, and malformed input" {
   assert_eq(@protocol.parse_memory_bytes("1.5G"), None)
   assert_eq(@protocol.parse_memory_bytes("10MBextra"), None)
   assert_eq(@protocol.parse_memory_bytes("-1"), None)
-  assert_eq(@protocol.parse_memory_bytes("0"), None)
+  assert_eq(@protocol.parse_memory_bytes("0"), Some(0L))
+  assert_eq(@protocol.parse_memory_bytes("0B"), Some(0L))
 }
 
 ///|
@@ -420,7 +429,7 @@ test "socket and merged log path helpers build expected paths" {
 
 ///|
 test "parse_ready_request round-trips and rejects missing fields" {
-  let req : @protocol.ReadyRequest = { name: "api", id: 2 }
+  let req : @protocol.ReadyRequest = { name: "api", id: 2, }
   let decoded = @protocol.parse_ready_request(
     @utf8.encode(@json.ToJson::to_json(req).stringify()),
   )
@@ -450,8 +459,8 @@ test "parse_config_json parses memory strings, numbers, and fallback keys" {
   assert_eq(reqs[0].max_memory_bytes, 512L * 1024L * 1024L)
   assert_eq(reqs[1].max_memory_bytes, 268435456L)
   assert_eq(reqs[2].max_memory_bytes, 1024L * 1024L * 1024L)
-  // Zero/invalid max_memory_restart falls back to max_memory_bytes
-  assert_eq(reqs[3].max_memory_bytes, 1024L)
+  // Explicit zero max_memory_restart disables max_memory_bytes.
+  assert_eq(reqs[3].max_memory_bytes, 0L)
 }
 
 ///|
@@ -519,7 +528,11 @@ test "parse_config_json ignores non-matching env_profile overrides" {
     #|}
   let no_profile = @protocol.parse_config_json(cfg, ".")
   assert_eq(no_profile[0].env.get("MODE"), Some("dev"))
-  let other_profile = @protocol.parse_config_json(cfg, ".", env_profile="staging")
+  let other_profile = @protocol.parse_config_json(
+    cfg,
+    ".",
+    env_profile="staging",
+  )
   assert_eq(other_profile[0].env.get("MODE"), Some("dev"))
 }
 
@@ -576,7 +589,7 @@ test "app info and api response structs round-trip through JSON" {
   assert_true(decoded.ready)
   assert_eq(decoded.out_log, "/x.out")
 
-  let api : @protocol.ApiResponse = { ok: true, message: "done" }
+  let api : @protocol.ApiResponse = { ok: true, message: "done", }
   let decoded_api : @protocol.ApiResponse = @json.from_json(
     @json.ToJson::to_json(api),
   )
@@ -589,7 +602,7 @@ test "parse_apply_request accepts both wrapped ApplyRequest and legacy StartRequ
   let base_cfg =
     #|[{"name": "svc", "cmd": "/bin/true"}]
   let start_req = @protocol.parse_config_json(base_cfg, ".")[0]
-  let wrapped : @protocol.ApplyRequest = { app: start_req, wait_ms: 1500 }
+  let wrapped : @protocol.ApplyRequest = { app: start_req, wait_ms: 1500, }
   let parsed_wrapped = @protocol.parse_apply_request(
     @utf8.encode(@json.ToJson::to_json(wrapped).stringify()),
   )

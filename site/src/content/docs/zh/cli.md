@@ -73,8 +73,12 @@ section: 使用指南
 
 - `MOOND_APP_NAME`：应用名称
 - `MOOND_INSTANCE_ID`：当前实例编号（从 `0` 开始）
-- `MOOND_INSTANCES`：该应用总实例数
+- `MOOND_INSTANCES`：进程启动时的应用总实例数（启动快照；`scale` 不会改写已运行进程中的值，新启动的进程会看到最新值）
 - `MOOND_WORKER_PORT` / `PORT`：仅在启用 `--proxy-port`（或 `moond.json` 中配置 `proxy_port`）时注入，值为 `proxy_base_port + MOOND_INSTANCE_ID`
+
+配置文件中的相对 `cwd` 以该配置文件所在目录为基准；命令行 `--cwd` 的相对路径以调用者当前目录为基准。两者都会在请求发送前转换为绝对路径。配置文件模式下，`--env <profile>` 选择 `env_<profile>` 配置段；`KEY=VALUE` 覆盖仅用于直接启动命令模式。只有 `.json` 路径后没有其他命令参数时才会被当作配置文件；可使用 `moond start -- ./worker.json` 强制按可执行命令启动。
+
+滚动重载默认等待应用级 `health_url` / `health_tcp`。若需精确探测每个新实例，可在地址中使用 `{port}`（或 `{worker_port}`）、`{instance}` / `{id}` 占位符，例如 `http://127.0.0.1:{port}/health` 或 `127.0.0.1:{port}`；`{port}` 会替换为该实例的 `MOOND_WORKER_PORT`。也可以使用 `--wait-ready` 等待 worker 主动上报。就绪超时会使 reload/apply 返回失败并停止后续滚动步骤。
 
 ## 声明式配置文件（`moond.json`）
 
@@ -119,3 +123,5 @@ section: 使用指南
 | --- | --- | --- |
 | `MOOND_HOME` | `~/.moond` | 数据目录，存放 `token`、`state.json`、`daemon.pid`、`daemon.lock` 与 `logs/` |
 | `MOOND_PORT` | `19876` | Daemon 本机 HTTP 控制面监听端口（绑定 `127.0.0.1`） |
+
+`moond save` 会同时保存每个实例的期望运行状态；之后的 `moond resurrect` 只启动之前处于运行/重启中的实例，主动停止或已进入 `errored` 的实例保持停止。旧版没有实例状态的 `state.json` 仍可读取，并按全部启动处理。`MOOND_HOME` 和日志目录会收紧为仅当前用户可访问，`state.json`、`token` 与 PID 文件使用 `0600` 权限；状态文件中的环境变量仍可能包含秘密，请不要将其提交到版本库。
