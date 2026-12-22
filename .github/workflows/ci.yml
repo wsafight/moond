@@ -23,7 +23,23 @@ jobs:
     runs-on: ${{ (matrix.os == 'macos-15' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.MOOND_MACOS_ARM64_RUNNER) || matrix.os }}
     steps:
       - name: Checkout
+        if: ${{ !startsWith(runner.name, 'moond-ephemeral-') }}
         uses: actions/checkout@v4
+
+      - name: Checkout source archive via GitHub API (owned macOS runner)
+        if: ${{ startsWith(runner.name, 'moond-ephemeral-') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          archive="$RUNNER_TEMP/moond-source.tar.gz"
+          gh api "repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" > "$archive"
+          tar -tzf "$archive" >/dev/null
+          mkdir -p "$GITHUB_WORKSPACE"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+          tar -xzf "$archive" -C "$GITHUB_WORKSPACE" --strip-components=1
+          rm -f "$archive"
 
       - name: Install MoonBit (Unix)
         if: runner.os != 'Windows'
