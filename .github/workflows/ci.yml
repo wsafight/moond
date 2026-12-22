@@ -15,9 +15,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pin to macos-15: macos-latest currently maps to macos-26, whose
-        # arm64 queue can cancel before a runner is acquired.
-        os: [ubuntu-latest, macos-15, windows-latest]
+        # The standard arm64 pools can cancel queued jobs before acquiring a
+        # runner. Use the Intel macOS pool for hosted CI; the release workflow
+        # builds darwin-arm64 separately.
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
