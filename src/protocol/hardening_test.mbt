@@ -134,12 +134,25 @@ test "cwd resolution is lexical and works for nonexistent paths" {
 }
 
 ///|
+#cfg(platform="windows")
+fn config_cwd_fixture() -> (String, String, String) {
+  ("C:\\srv\\configs", "C:\\srv\\worker\\src", "C:\\srv\\configs")
+}
+
+///|
+#cfg(not(platform="windows"))
+fn config_cwd_fixture() -> (String, String, String) {
+  ("/srv/configs", "/srv/worker/src", "/srv/configs")
+}
+
+///|
 test "parse_config_json resolves relative cwd against config base" {
+  let (base, expected_relative, expected_omitted) = config_cwd_fixture()
   let cfg = "[{\"name\":\"rel\",\"cmd\":\"/bin/true\",\"cwd\":\"../worker/./src\"},{\"name\":\"abs\",\"cmd\":\"/bin/true\",\"cwd\":\"/opt/../app\"},{\"name\":\"omitted\",\"cmd\":\"/bin/true\"}]"
-  let reqs = @protocol.parse_config_json(cfg, "/srv/configs")
-  assert_eq(reqs[0].cwd, "/srv/worker/src")
+  let reqs = @protocol.parse_config_json(cfg, base)
+  assert_eq(reqs[0].cwd, expected_relative)
   assert_eq(reqs[1].cwd, "/opt/../app")
-  assert_eq(reqs[2].cwd, "/srv/configs")
+  assert_eq(reqs[2].cwd, expected_omitted)
 }
 
 ///|
