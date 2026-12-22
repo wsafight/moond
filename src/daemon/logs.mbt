@@ -68,6 +68,23 @@ fn split_log_path(path : String) -> (String, String) {
 let compression_inflight : Map[String, Unit] = Map([])
 
 ///|
+/// Merged logs are shared by every instance supervisor. Claim the active log
+/// before the first await so only one caller shifts archives and copies or
+/// renames the file. This is separate from compression_inflight, which covers
+/// the background gzip phase after the active log has been rotated.
+let rotation_inflight : Map[String, Unit] = Map([])
+
+///|
+fn begin_log_rotation(path : String) -> Bool {
+  if rotation_inflight.get(path) is Some(_) {
+    false
+  } else {
+    rotation_inflight[path] = ()
+    true
+  }
+}
+
+///|
 fn log_compression_busy(path : String) -> Bool {
   let prefix = "\{path}."
   for archive_path, _ in compression_inflight {
@@ -170,9 +187,10 @@ async fn DaemonState::rotate_log_if_needed(
   }
   let size = @fs.file_size(path) catch { _ => 0L }
   if size >= max_bytes {
-    if log_compression_busy(path) {
+    if log_compression_busy(path) || !begin_log_rotation(path) {
       return
     }
+    defer rotation_inflight.remove(path)
     shift_rotated_archives(path, retain, compress)
     let first = "\{path}.1"
     @fs.rename(path, first, replace=true) catch {
@@ -229,9 +247,10 @@ async fn DaemonState::copytruncate_log_if_needed(
   }
   let size = @fs.file_size(path) catch { _ => 0L }
   if size >= max_bytes {
-    if log_compression_busy(path) {
+    if log_compression_busy(path) || !begin_log_rotation(path) {
       return
     }
+    defer rotation_inflight.remove(path)
     shift_rotated_archives(path, retain, compress)
     let first = "\{path}.1"
     if stream_copy_file(path, first) {

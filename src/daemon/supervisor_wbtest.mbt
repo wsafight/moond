@@ -667,6 +667,44 @@ async test "stream_copy_file copies content and fails on missing source" {
 }
 
 ///|
+test "state save temporary paths are unique within the daemon process" {
+  let seen : Map[String, Bool] = Map([])
+  for _i = 0; _i < 32; _i = _i + 1 {
+    let path = next_state_tmp_path("/tmp/moond-state.json")
+    assert_true(seen.get(path) is None)
+    seen[path] = true
+  }
+}
+
+///|
+async test "concurrent state saves commit valid JSON without leftover temps" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/state-concurrent-\{@sys.getpid()}"
+    @fs.mkdir(home, recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    let results : Array[(Bool, String)] = []
+    @async.with_task_group(fn(savers) {
+      for _i = 0; _i < 8; _i = _i + 1 {
+        savers.spawn_bg(allow_failure=true, async fn() {
+          results.push(state.save_state())
+        })
+      }
+    })
+    for result in results {
+      assert_true(result.0)
+    }
+    let saved : @protocol.SavedState = @json.from_json(
+      @json.parse(@fs.read_text("\{home}/state.json")),
+    )
+    assert_eq(saved.apps.length(), 0)
+    for entry in @fs.readdir(home, include_hidden=false, sort=true) {
+      assert_false(entry.has_suffix(".tmp"))
+    }
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
 async test "save_state and resurrect_state round-trip running apps" {
   @async.with_task_group(async fn(group) {
     let home = "_build/statert-\{@sys.getpid()}"

@@ -95,6 +95,17 @@ async fn DaemonState::restart_app(
       match inst_id {
         Some(id) =>
           if id >= 0 && id < app.instances.length() {
+            // A whole-app stop intentionally closes the listener. Restarting
+            // one instance brings it back before that instance is interrupted.
+            if app.proxy_port > 0 {
+              let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+              if !proxy_ok {
+                return (
+                  false,
+                  "restart aborted before stopping worker; proxy is unavailable: \{proxy_err}",
+                )
+              }
+            }
             let inst = app.instances[id]
             DaemonState::stop_instance(inst)
             self.spawn_instance_loop(app, inst)
@@ -213,6 +224,15 @@ async fn DaemonState::reload_app_unlocked(
   match inst_id {
     Some(id) =>
       if id >= 0 && id < app.instances.length() {
+        if app.proxy_port > 0 {
+          let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+          if !proxy_ok {
+            return (
+              false,
+              "reload aborted before stopping workers; proxy is unavailable: \{proxy_err}",
+            )
+          }
+        }
         let inst = app.instances[id]
         drain_instance_if_needed(app, inst)
         DaemonState::stop_instance(inst)
@@ -229,6 +249,15 @@ async fn DaemonState::reload_app_unlocked(
         (false, "instance id \{id} out of range for '\{app.name}'")
       }
     None => {
+      if app.proxy_port > 0 {
+        let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+        if !proxy_ok {
+          return (
+            false,
+            "reload aborted before stopping workers; proxy is unavailable: \{proxy_err}",
+          )
+        }
+      }
       let total = app.instances.length()
       for i = 0; i < total; i = i + 1 {
         let inst = app.instances[i]
@@ -324,6 +353,15 @@ async fn DaemonState::scale_app(
         return (true, "app '\{name}' already has \{current} instance(s)")
       }
       if target > current {
+        if app.proxy_port > 0 {
+          let (proxy_ok, proxy_err) = self.start_app_proxy(app)
+          if !proxy_ok {
+            return (
+              false,
+              "scale aborted before adding instances; proxy is unavailable: \{proxy_err}",
+            )
+          }
+        }
         for i = current; i < target; i = i + 1 {
           let (out_log, err_log) = resolve_instance_logs(
             self.home,

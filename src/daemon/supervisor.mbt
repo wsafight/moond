@@ -271,8 +271,18 @@ fn DaemonState::spawn_instance_loop(
 }
 
 ///|
-async fn DaemonState::stop_instance(inst : ManagedInstance) -> Unit nocancel {
+/// Remove the instance from new proxy rotations before sending signals. The
+/// status remains online until process cleanup finishes, so draining is the
+/// gate that immediately stops new traffic while existing connections settle.
+fn begin_instance_stop(inst : ManagedInstance) -> Unit {
   inst.desired_running = false
+  inst.draining = true
+  inst.ready = false
+}
+
+///|
+async fn DaemonState::stop_instance(inst : ManagedInstance) -> Unit nocancel {
+  begin_instance_stop(inst)
   let direct_pid = inst.pid
   let group_id = if inst.process_group_id > 0 {
     inst.process_group_id

@@ -27,6 +27,21 @@ test "split_log_path separates directory and basename" {
 }
 
 ///|
+test "log rotation claims are exclusive for each active log" {
+  let path = "_build/rotation-claim-\{@sys.getpid()}.out.log"
+  let other = "\{path}.other"
+  rotation_inflight.remove(path)
+  rotation_inflight.remove(other)
+  assert_true(begin_log_rotation(path))
+  assert_false(begin_log_rotation(path))
+  assert_true(begin_log_rotation(other))
+  rotation_inflight.remove(path)
+  assert_true(begin_log_rotation(path))
+  rotation_inflight.remove(path)
+  rotation_inflight.remove(other)
+}
+
+///|
 async test "shift_rotated_archives manages compressed and plain generations" {
   let dir = @fs.tmpdir(prefix="moond-log-retention-")
   defer @fs.remove(dir, recursive=true, allow_missing=true)
@@ -91,6 +106,22 @@ async test "shift_rotated_archives manages compressed and plain generations" {
 }
 
 ///|
+test "stopping an instance immediately removes it from proxy rotation" {
+  let inst = make_test_inst(0)
+  inst.status = "online"
+  inst.desired_running = true
+  inst.ready = true
+  let app = make_test_app("stop-drain", Map([]), [inst])
+  app.proxy_port = 18080
+  assert_eq(collect_proxy_targets(app).length(), 1)
+  begin_instance_stop(inst)
+  assert_false(inst.desired_running)
+  assert_true(inst.draining)
+  assert_false(inst.ready)
+  assert_eq(collect_proxy_targets(app).length(), 0)
+}
+
+///|
 test "proxy slot reservation rejects excess connections and balances releases" {
   let app = make_test_app("proxy-slots", Map([]), [])
   app.proxy_max_conns = 2
@@ -137,7 +168,7 @@ async test "handle_proxy_client returns reserved slot when targets are empty" {
 }
 
 ///|
-async test "restart proxy bind failure does not stop existing instances" {
+async test "proxy bind failures abort restart reload and scale before mutation" {
   @async.with_task_group(async fn(group) {
     let blocker = @socket.TcpServer::TcpServer(
       @socket.Addr::parse("0.0.0.0:0"),
@@ -161,6 +192,29 @@ async test "restart proxy bind failure does not stop existing instances" {
     }
     state.apps[app.name] = app
 
+    let (single_ok, single_message) = state.restart_app("\{app.name}:0")
+    assert_false(single_ok)
+    assert_true(
+      single_message.contains("restart aborted before stopping worker"),
+    )
+    assert_eq(inst.status, "online")
+    assert_true(inst.desired_running)
+
+    let (reload_ok, reload_message) = state.reload_app(app.name, 100)
+    assert_false(reload_ok)
+    assert_true(
+      reload_message.contains("reload aborted before stopping workers"),
+    )
+    assert_eq(inst.status, "online")
+    assert_true(inst.desired_running)
+
+    let (scale_ok, scale_message) = state.scale_app(app.name, 2)
+    assert_false(scale_ok)
+    assert_true(scale_message.contains("scale aborted before adding instances"))
+    assert_eq(app.instances.length(), 1)
+    assert_eq(inst.status, "online")
+    assert_true(inst.desired_running)
+
     let (ok, message) = state.restart_app(app.name)
     assert_false(ok)
     assert_true(message.contains("restart aborted before stopping workers"))
@@ -168,5 +222,35 @@ async test "restart proxy bind failure does not stop existing instances" {
     assert_eq(inst.status, "online")
     assert_true(inst.desired_running)
     assert_true(app.proxy_server is None)
+  })
+}
+
+///|
+async test "single instance restart restores a closed proxy listener" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/proxy-restore-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    let req = make_sleep_req("proxy-restore", "30", 1)
+    let (started, start_message) = state.start_app(req)
+    assert_true(started)
+    assert_eq(start_message.contains("started"), true)
+    let (stopped, _) = state.stop_app("proxy-restore")
+    assert_true(stopped)
+    let port = unused_tcp_port()
+    match state.apps.get("proxy-restore") {
+      Some(app) => app.proxy_port = port
+      None => assert_true(false)
+    }
+    let (restarted, restart_message) = state.restart_app("proxy-restore:0")
+    assert_true(restarted)
+    assert_eq(restart_message.contains("restarted"), true)
+    match state.apps.get("proxy-restore") {
+      Some(app) => assert_true(app.proxy_server is Some(_))
+      None => assert_true(false)
+    }
+    let (deleted, _) = state.delete_app("proxy-restore")
+    assert_true(deleted)
+    @fs.remove(home, recursive=true, allow_missing=true)
   })
 }
