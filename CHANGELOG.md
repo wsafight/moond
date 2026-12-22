@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.2] - 2026-12-22
+## [0.2.2] - 2026-12-23
 
 ### Fixed
 - **Configuration validation**: Reject wrong JSON types, non-integer or overflowing numeric values, invalid memory sizes, and out-of-range process/proxy settings instead of silently accepting unsafe defaults. Omitted app names now use a portable command basename, duplicate inferred names are rejected, and relative config `cwd` paths are resolved from the config directory while CLI `--cwd` remains relative to the caller.
-- **Daemon lifecycle races**: Reject stale operations after an app is deleted, serialize all-app operations through per-app locks, drain scaled-down and individually stopped instances, restore a closed proxy listener before restart/reload/scale work, stop rolling reloads at the first failed readiness check, and roll back app configuration plus the previous proxy listener when a new proxy port cannot bind.
+- **Daemon lifecycle races**: Reject stale operations after an app is deleted, serialize all-app operations through per-app locks, drain scaled-down and individually stopped instances, restore a closed proxy listener before restart/reload/scale work, stop rolling reloads at the first failed readiness check, and roll back app configuration plus the previous proxy listener when a new proxy port cannot bind, and cancel proxy tasks before closing Windows listening sockets so shutdown cannot hang on pending `AcceptEx` operations.
 - **Process cleanup**: Preserve the worker process-group ID while an exited child is in restart backoff, so stop/delete/reload also terminate descendants left behind by an exited group leader. Windows process-tree cleanup can now find descendants after the root process exits.
 - **State restore**: Save and restore each instance's desired running state and terminal error status. Legacy `state.json` files without `instance_states` still restore every instance as running. Atomic state writes use unique temporary files so concurrent saves cannot truncate or delete each other's output.
 - **Health checks and cron**: Expand `{port}`/`{worker_port}` and `{instance}`/`{id}` in both readiness and periodic health probes. Validate the supported five-field cron syntax, ranges, and steps, accept Sunday as both `0` and `7`, and use Vixie cron OR semantics when both day fields are restricted.

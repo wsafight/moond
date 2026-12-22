@@ -205,14 +205,16 @@ async fn DaemonState::start_app_proxy(
 
 ///|
 async fn ManagedApp::stop_proxy(self : ManagedApp) -> Unit nocancel {
-  match self.proxy_server {
-    Some(server) => {
-      server.close()
-      self.proxy_server = None
-    }
-    None => ()
-  }
-  match self.proxy_task {
+  // Take both handles before awaiting so concurrent cleanup cannot wait on the
+  // same task or close the server while AcceptEx cancellation still needs it.
+  let server = self.proxy_server
+  let task = self.proxy_task
+  self.proxy_server = None
+  self.proxy_task = None
+  // On Windows, cancelling a pending AcceptEx requires the listening socket to
+  // remain open. Closing it first makes CancelIoEx fail and can leave the
+  // coroutine waiting for an IOCP completion that was detached from the loop.
+  match task {
     Some(task) => {
       task.cancel()
       @async.protect_from_cancel(async fn() {
@@ -220,8 +222,11 @@ async fn ManagedApp::stop_proxy(self : ManagedApp) -> Unit nocancel {
       }) catch {
         _ => ()
       }
-      self.proxy_task = None
     }
+    None => ()
+  }
+  match server {
+    Some(server) => server.close()
     None => ()
   }
 }
