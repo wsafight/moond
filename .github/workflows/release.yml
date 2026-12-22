@@ -25,7 +25,9 @@ jobs:
           # Avoid the congested macos-26 arm64 pool used by macos-latest.
           - os: macos-15
             target: darwin-arm64
-    runs-on: ${{ matrix.os }}
+    # Tag builds are trusted and may use the same optional ephemeral runner
+    # during hosted arm64 capacity outages.
+    runs-on: ${{ (matrix.target == 'darwin-arm64' && vars.MOOND_MACOS_ARM64_RUNNER) || matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

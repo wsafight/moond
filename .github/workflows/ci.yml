@@ -16,10 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         # The standard arm64 pools can cancel queued jobs before acquiring a
-        # runner. Use the Intel macOS pool for hosted CI; the release workflow
-        # builds darwin-arm64 separately.
-        os: [ubuntu-latest, macos-15-intel, windows-latest]
-    runs-on: ${{ matrix.os }}
+        # runner. MOOND_MACOS_ARM64_RUNNER may name a temporary owned runner
+        # for same-repo PRs; all other events and fork PRs use GitHub-hosted
+        # macOS. The release workflow builds darwin-arm64 separately.
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ (matrix.os == 'macos-15' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.MOOND_MACOS_ARM64_RUNNER) || matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
