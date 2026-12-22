@@ -19,11 +19,13 @@ fn make_test_inst(id : Int32) -> ManagedInstance {
   {
     id,
     pid: 0,
+    process_group_id: 0,
     status: "stopped",
     restarts: 0,
     started_at: 0L,
     exit_code: 0,
     desired_running: false,
+    kill_timeout_ms: 3000,
     last_cpu_ms: 0L,
     last_cpu_sample_ms: 0L,
     cpu_tenths: 0,
@@ -45,6 +47,7 @@ fn make_test_app(
 ) -> ManagedApp {
   {
     name,
+    removed: false,
     cmd: "/bin/true",
     args: [],
     cwd: ".",
@@ -143,6 +146,7 @@ async test "DaemonState rejects invalid start and missing app actions" {
       port: 0,
       token: "test-token",
       apps: Map([]),
+      worker_launcher: "",
       shutting_down: false,
       group,
     }
@@ -187,7 +191,9 @@ async test "DaemonState rejects invalid start and missing app actions" {
     let (ok_all, _) = state.start_app(reserved_all)
     assert_false(ok_all)
 
-    let traversal_names = ["../evil", "a/b", "a\\b", ".", "..", "api:0", "my app"]
+    let traversal_names = [
+      "../evil", "a/b", "a\\b", ".", "..", "api:0", "my app",
+    ]
     for bad_name in traversal_names {
       let bad_req : @protocol.StartRequest = { ..base_req, name: bad_name, }
       let (ok_bad, _) = state.start_app(bad_req)
@@ -276,9 +282,15 @@ test "format_prometheus_metrics renders standard metrics text" {
   assert_true(text.contains("moond_up 1"))
   assert_true(text.contains("moond_apps_total 1"))
   assert_true(text.contains("moond_instance_up{app=\"api\",id=\"0\"} 1"))
-  assert_true(text.contains("moond_instance_restarts_total{app=\"api\",id=\"0\"} 2"))
-  assert_true(text.contains("moond_instance_cpu_percent{app=\"api\",id=\"0\"} 1.5"))
-  assert_true(text.contains("moond_instance_active_connections{app=\"api\",id=\"0\"} 3"))
+  assert_true(
+    text.contains("moond_instance_restarts_total{app=\"api\",id=\"0\"} 2"),
+  )
+  assert_true(
+    text.contains("moond_instance_cpu_percent{app=\"api\",id=\"0\"} 1.5"),
+  )
+  assert_true(
+    text.contains("moond_instance_active_connections{app=\"api\",id=\"0\"} 3"),
+  )
 }
 
 ///|
@@ -394,7 +406,11 @@ async test "compute_watch_fingerprint respects ignore patterns" {
   assert_eq(fp_before, fp_after)
   // Without the ignore pattern the same change is visible
   let fp_all1 = compute_watch_fingerprint(".", [dir], [])
-  @fs.write_text("\{dir}/skip.log", "yyyyyyyyyyyyy", create_mode=@fs.CreateOrTruncate)
+  @fs.write_text(
+    "\{dir}/skip.log",
+    "yyyyyyyyyyyyy",
+    create_mode=@fs.CreateOrTruncate,
+  )
   let fp_all2 = compute_watch_fingerprint(".", [dir], [])
   assert_true(fp_all1 != fp_all2)
   @fs.remove(dir, recursive=true, allow_missing=true)
@@ -422,8 +438,64 @@ async test "check_health_once tcp probe succeeds on a listening socket" {
 }
 
 ///|
+test "instance health targets expand port and id placeholders" {
+  let inst = make_test_inst(2)
+  let app = make_test_app("health", Map([]), [inst])
+  app.proxy_port = 9000
+  assert_eq(
+    expand_instance_health_target(
+      "http://127.0.0.1:{port}/{worker_port}/{instance}/{id}", app, inst,
+    ),
+    "http://127.0.0.1:9003/9003/2/2",
+  )
+  assert_false(health_target_has_instance_placeholders(app))
+  app.health_tcp = "127.0.0.1:{id}"
+  assert_true(health_target_has_instance_placeholders(app))
+  assert_true(health_target_uses_instance_port(app) == false)
+  app.health_url = "http://127.0.0.1:{worker_port}/health"
+  assert_true(health_target_uses_instance_port(app))
+}
+
+///|
 fn make_test_state(home : String, group : @async.TaskGroup) -> DaemonState {
-  { home, port: 0, token: "t", apps: Map([]), shutting_down: false, group }
+  {
+    home,
+    port: 0,
+    token: "t",
+    apps: Map([]),
+    worker_launcher: "",
+    shutting_down: false,
+    group,
+  }
+}
+
+///|
+async test "lifecycle operations reject an app marked removed while stale" {
+  @async.with_task_group(async fn(group) {
+    let state = make_test_state("_build/removed-race", group)
+    let app = make_test_app("stale", Map([]), [])
+    state.apps["stale"] = app
+    app.removed = true
+
+    let (stop_ok, _) = state.stop_app("stale")
+    let (restart_ok, _) = state.restart_app("stale")
+    let (reload_ok, _) = state.reload_app("stale", 100)
+    let (scale_ok, _) = state.scale_app("stale", 2)
+    let (delete_ok, _) = state.delete_app("stale")
+    let req = make_sleep_req("stale", "30", 1)
+    let (apply_ok, _) = state.apply_app(req, 100)
+
+    assert_false(stop_ok)
+    assert_false(restart_ok)
+    assert_false(reload_ok)
+    assert_false(scale_ok)
+    assert_false(delete_ok)
+    assert_false(apply_ok)
+    // A stale delete must not have removed the map entry behind the caller's
+    // back; the test cleans it up directly because normal delete refuses it.
+    assert_true(state.apps.get("stale") is Some(_))
+    state.apps.remove("stale")
+  })
 }
 
 ///|
@@ -494,7 +566,7 @@ fn make_sleep_req(
 
 ///|
 async test "mark_instance_ready updates instance flags and validates input" {
-  @async.with_task_group((group) => {
+  @async.with_task_group(group => {
     let state = make_test_state("/tmp/moond-mr", group)
     let inst0 = make_test_inst(0)
     inst0.health_status = "starting"
@@ -632,6 +704,89 @@ async test "save_state and resurrect_state round-trip running apps" {
 }
 
 ///|
+async test "save_state restores stopped and running instances selectively" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/state-selective-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    let req = make_sleep_req("mixed", "30", 2)
+    let (ok_start, _) = state.start_app(req)
+    assert_true(ok_start)
+    let (ok_stop, _) = state.stop_app("mixed:0")
+    assert_true(ok_stop)
+    match state.apps.get("mixed") {
+      Some(app) => app.instances[0].status = "errored"
+      None => assert_true(false)
+    }
+    let (ok_save, _) = state.save_state()
+    assert_true(ok_save)
+    let (ok_delete, _) = state.delete_app("mixed")
+    assert_true(ok_delete)
+    let (ok_resurrect, _) = state.resurrect_state()
+    assert_true(ok_resurrect)
+    match state.apps.get("mixed") {
+      Some(app) => {
+        assert_false(app.instances[0].desired_running)
+        assert_eq(app.instances[0].status, "errored")
+        assert_eq(app.instances[0].pid, 0)
+        assert_true(app.instances[1].desired_running)
+        let mut online = false
+        for _i = 0; _i < 50; _i = _i + 1 {
+          if app.instances[1].status == "online" && app.instances[1].pid > 0 {
+            online = true
+            break
+          }
+          @async.sleep(20)
+        }
+        assert_true(online)
+      }
+      None => assert_true(false)
+    }
+    let (ok_cleanup, _) = state.delete_app("mixed")
+    assert_true(ok_cleanup)
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+async test "resurrect_state treats legacy state without instance states as running" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/state-legacy-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    let req = make_sleep_req("legacy", "30", 1)
+    let request_json = @json.ToJson::to_json(req).stringify()
+    @fs.write_text(
+      "\{home}/state.json",
+      "{\"apps\":[\{request_json}]}",
+      create_mode=@fs.CreateOrTruncate,
+      permission=0o600,
+    )
+    let (ok, msg) = state.resurrect_state()
+    assert_true(ok)
+    assert_true(msg.contains("resurrected 1 app(s)"))
+    match state.apps.get("legacy") {
+      Some(app) => {
+        assert_true(app.instances[0].desired_running)
+        let mut online = false
+        for _i = 0; _i < 50; _i = _i + 1 {
+          if app.instances[0].status == "online" && app.instances[0].pid > 0 {
+            online = true
+            break
+          }
+          @async.sleep(20)
+        }
+        assert_true(online)
+      }
+      None => assert_true(false)
+    }
+    let (deleted, _) = state.delete_app("legacy")
+    assert_true(deleted)
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
 async test "start_app spawns processes and lifecycle operations manage them" {
   @async.with_task_group(async fn(group) {
     let home = "_build/lifetest-\{@sys.getpid()}"
@@ -721,17 +876,17 @@ async test "apply_app creates missing apps and reloads existing ones" {
     assert_true(ok_create)
     assert_true(state.apps.get("apapp") is Some(_))
     // Apply with an empty command is rejected for existing apps
-    let bad_req : @protocol.StartRequest = { ..req, cmd: "" }
+    let bad_req : @protocol.StartRequest = { ..req, cmd: "", }
     let (ok_bad, _) = state.apply_app(bad_req, 100)
     assert_false(ok_bad)
     // Apply updates mutable config and performs a rolling reload
-    let updated : @protocol.StartRequest = { ..req, restart_delay_ms: 321 }
+    let updated : @protocol.StartRequest = { ..req, restart_delay_ms: 321, }
     let (ok_apply, msg) = state.apply_app(updated, 100)
     assert_true(ok_apply)
     assert_true(msg.contains("apapp"))
     assert_eq(state.apps.get("apapp").unwrap().restart_delay_ms, 321)
     // Apply rescales instances to the requested count
-    let scaled : @protocol.StartRequest = { ..req, instances: 2 }
+    let scaled : @protocol.StartRequest = { ..req, instances: 2, }
     let (ok_scale, _) = state.apply_app(scaled, 100)
     assert_true(ok_scale)
     assert_eq(state.apps.get("apapp").unwrap().instances.length(), 2)
@@ -781,19 +936,20 @@ async test "fast-exiting commands restart with backoff and error out" {
 }
 
 ///|
-async test "drain_instance_if_needed skips non-proxy apps and honors drain flag" {
+async test "drain_instance_if_needed skips non-proxy apps and isolates proxied instances" {
   let inst = make_test_inst(0)
   inst.active_conns = 5
   let app = make_test_app("noproxy", Map([]), [inst])
   // No proxy configured: returns immediately without entering drain mode
   drain_instance_if_needed(app, inst)
   assert_false(inst.draining)
-  // Zero active connections: also returns immediately
+  // Zero active connections still removes the instance from proxy rotation
+  // before it is stopped or removed from the app.
   let inst2 = make_test_inst(0)
   let app2 = make_test_app("proxied", Map([]), [inst2])
   app2.proxy_port = 8080
   drain_instance_if_needed(app2, inst2)
-  assert_false(inst2.draining)
+  assert_true(inst2.draining)
 }
 
 ///|
@@ -884,6 +1040,139 @@ async test "start_app rejects out-of-range proxy port" {
     assert_false(ok)
     assert_true(msg.contains("proxy_port"))
     assert_true(state.apps.get("pxy") is None)
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+fn tcp_server_port(server : @socket.TcpServer) -> Int32 {
+  let address = server.local_addr().to_string()
+  match address.rev_find(":") {
+    Some(index) => {
+      let mut port = 0
+      for i = index + 1; i < address.length(); i = i + 1 {
+        let digit = address[i].to_int() - '0'.to_int()
+        if digit < 0 || digit > 9 {
+          return 0
+        }
+        port = port * 10 + digit
+      }
+      port
+    }
+    None => 0
+  }
+}
+
+///|
+async fn unused_tcp_port() -> Int32 {
+  let server = @socket.TcpServer::TcpServer(
+    @socket.Addr::parse("127.0.0.1:0"),
+    reuse_addr=true,
+  )
+  let port = tcp_server_port(server)
+  server.close()
+  port
+}
+
+///|
+async test "concurrent starts reserve an app name before proxy binding" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/start-race-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    let server1 = @socket.TcpServer::TcpServer(
+      @socket.Addr::parse("127.0.0.1:0"),
+      reuse_addr=false,
+    )
+    let server2 = @socket.TcpServer::TcpServer(
+      @socket.Addr::parse("127.0.0.1:0"),
+      reuse_addr=false,
+    )
+    let port1 = tcp_server_port(server1)
+    let port2 = tcp_server_port(server2)
+    server1.close()
+    server2.close()
+    assert_true(port1 > 0 && port2 > 0)
+    let req1 : @protocol.StartRequest = {
+      ..make_sleep_req("race", "30", 1),
+      proxy_port: port1,
+    }
+    let req2 : @protocol.StartRequest = { ..req1, proxy_port: port2, }
+    let results : Array[(Bool, String)] = []
+    @async.with_task_group(fn(starters) {
+      starters.spawn_bg(allow_failure=true, async fn() {
+        results.push(state.start_app(req1))
+      })
+      starters.spawn_bg(allow_failure=true, async fn() {
+        results.push(state.start_app(req2))
+      })
+    })
+    let mut succeeded = 0
+    let mut duplicate_rejected = false
+    for result in results {
+      if result.0 {
+        succeeded = succeeded + 1
+      } else if result.1.contains("already exists") {
+        duplicate_rejected = true
+      }
+    }
+    assert_eq(succeeded, 1)
+    assert_true(duplicate_rejected)
+    assert_eq(state.apps.length(), 1)
+    let (deleted, _) = state.delete_app("race")
+    assert_true(deleted)
+    @fs.remove(home, recursive=true, allow_missing=true)
+  })
+}
+
+///|
+async test "apply restores config and previous proxy after bind failure" {
+  @async.with_task_group(async fn(group) {
+    let home = "_build/proxy-rollback-\{@sys.getpid()}"
+    @fs.mkdir("\{home}/logs", recursive=true, allow_existing=true)
+    let state = make_test_state(home, group)
+    let old_port = unused_tcp_port()
+    assert_true(old_port > 0)
+    let req : @protocol.StartRequest = {
+      ..make_sleep_req("rollback", "30", 1),
+      proxy_port: old_port,
+      proxy_base_port: 20000,
+    }
+    let (started, start_msg) = state.start_app(req)
+    assert_true(started)
+    assert_true(start_msg.contains("rollback"))
+    let blocker = @socket.TcpServer::TcpServer(
+      @socket.Addr::parse("0.0.0.0:0"),
+      reuse_addr=false,
+    )
+    defer blocker.close()
+    let blocked_port = tcp_server_port(blocker)
+    assert_true(blocked_port > 0 && blocked_port != old_port)
+    let bad_req = { ..req, proxy_port: blocked_port, }
+    let (applied, apply_msg) = state.apply_app(bad_req, 100)
+    assert_false(applied)
+    assert_true(apply_msg.contains("restored"))
+    match state.apps.get("rollback") {
+      Some(app) => {
+        assert_eq(app.proxy_port, old_port)
+        assert_eq(app.proxy_base_port, 20000)
+        assert_true(app.proxy_server is Some(_))
+        assert_true(app.proxy_task is Some(_))
+      }
+      None => assert_true(false)
+    }
+    let connected = try {
+      let conn = @socket.Tcp::connect(
+        @socket.Addr::parse("127.0.0.1:\{old_port}"),
+      )
+      conn.close()
+      true
+    } catch {
+      _ => false
+    }
+    assert_true(connected)
+    let (deleted, _) = state.delete_app("rollback")
+    assert_true(deleted)
     @fs.remove(home, recursive=true, allow_missing=true)
   })
 }

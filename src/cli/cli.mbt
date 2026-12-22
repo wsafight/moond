@@ -84,10 +84,13 @@ pub async fn run() -> Unit {
   let subcmd = all_args[1]
   let rest = all_args[2:]
   let code = match subcmd {
+    "__exec" => {
+      @sys.exec_process(rest)
+      127
+    }
     "daemon" => {
       let detach = rest.length() > 0 && rest[0] == "--detach"
       @daemon.run_daemon(detach)
-      0
     }
     "start" => cmd_start(exe_path, rest)
     "apply" | "startOrReload" => cmd_apply(exe_path, rest)

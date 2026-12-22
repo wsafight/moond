@@ -1,22 +1,141 @@
 ///|
+/// Archival generations are named `<main-log>.<N>` and `<main-log>.<N>.gz`.
+/// Both suffixes are managed independently so switching `log_compress` cannot
+/// strand the archives created by the previous setting.
+fn parse_archive_generation(
+  base_name : String,
+  entry_name : String,
+) -> (Int64, Bool)? {
+  let prefix = "\{base_name}."
+  if !entry_name.has_prefix(prefix) {
+    return None
+  }
+  let rest = entry_name[prefix.length():].to_owned()
+  let mut digits = rest
+  let mut compressed = false
+  if rest.has_suffix(".gz") {
+    compressed = true
+    digits = rest[:rest.length() - 3].to_owned()
+  }
+  if digits.length() == 0 {
+    return None
+  }
+  let mut generation = 0L
+  for i = 0; i < digits.length(); i = i + 1 {
+    let ch = digits[i].to_int()
+    if ch < '0'.to_int() || ch > '9'.to_int() {
+      return None
+    }
+    generation = generation * 10L + (ch - '0'.to_int()).to_int64()
+    // Any value this large is necessarily outside a sane retention limit.
+    // Saturating also avoids overflow on maliciously long directory names.
+    if generation > 1_000_000_000L {
+      return Some((1_000_000_001L, compressed))
+    }
+  }
+  Some((generation, compressed))
+}
+
+///|
+fn split_log_path(path : String) -> (String, String) {
+  let slash = path.rev_find("/")
+  let backslash = path.rev_find("\\")
+  let mut separator = -1
+  match slash {
+    Some(i) => separator = i
+    None => ()
+  }
+  match backslash {
+    Some(i) if i > separator => separator = i
+    _ => ()
+  }
+  if separator < 0 {
+    (".", path)
+  } else {
+    let dir = if separator == 0 {
+      path[:1].to_owned()
+    } else {
+      path[:separator].to_owned()
+    }
+    (dir, path[separator + 1:].to_owned())
+  }
+}
+
+///|
+/// gzip runs in the background. While any archive belonging to this log is
+/// being compressed, skip the whole rotation so its input and output cannot be
+/// renamed or removed underneath the compressor.
+let compression_inflight : Map[String, Unit] = Map([])
+
+///|
+fn log_compression_busy(path : String) -> Bool {
+  let prefix = "\{path}."
+  for archive_path, _ in compression_inflight {
+    if archive_path.has_prefix(prefix) {
+      return true
+    }
+  }
+  false
+}
+
+///|
 async fn shift_rotated_archives(
   path : String,
   retain : Int32,
   compress : Bool,
 ) -> Unit {
-  let keep = if retain > 0 { retain } else { 1 }
-  let suffix = if compress { ".gz" } else { "" }
-  let mut idx = keep - 1
-  while idx >= 1 {
-    let src = "\{path}.\{idx}\{suffix}"
-    let dst = "\{path}.\{idx + 1}\{suffix}"
-    let exists = @fs.exists(src) catch { _ => false }
-    if exists {
-      @fs.rename(src, dst, replace=true) catch {
+  // Retention is deliberately independent of the currently selected suffix.
+  ignore(compress)
+  if log_compression_busy(path) {
+    return
+  }
+  let keep = if retain > 0 { retain.to_int64() } else { 1L }
+  let (dir, base_name) = split_log_path(path)
+  let entries = @fs.readdir(dir, include_hidden=false, sort=true) catch {
+    _ => []
+  }
+  let archives : Array[(String, Int64, Bool)] = []
+  for entry in entries {
+    match parse_archive_generation(base_name, entry) {
+      Some((generation, compressed)) =>
+        archives.push((entry, generation, compressed))
+      None => ()
+    }
+  }
+  // The current `keep`-th generation falls out once the main log becomes the
+  // new `.1`. This also prevents stale archives from surviving when there are
+  // gaps in the sequence.
+  for (entry, generation, _) in archives {
+    if generation < 1L || generation >= keep {
+      @fs.remove("\{dir}/\{entry}", allow_missing=true) catch {
         _ => ()
       }
     }
-    idx = idx - 1
+  }
+  // Move older generations first so a vacated destination is never needed by
+  // a later rename. Compressed and uncompressed namespaces are shifted in the
+  // same pass and may coexist at the same generation.
+  archives.sort_by(fn(a, b) {
+    let (_, generation_a, _) = a
+    let (_, generation_b, _) = b
+    if generation_a > generation_b {
+      -1
+    } else if generation_a < generation_b {
+      1
+    } else {
+      0
+    }
+  })
+  for (_, generation, compressed) in archives {
+    if generation < 1L || generation >= keep {
+      continue
+    }
+    let suffix = if compressed { ".gz" } else { "" }
+    let src = "\{path}.\{generation}\{suffix}"
+    let dst = "\{path}.\{generation + 1L}\{suffix}"
+    @fs.rename(src, dst, replace=true) catch {
+      _ => ()
+    }
   }
 }
 
@@ -25,10 +144,10 @@ fn DaemonState::compress_archive_async(
   self : DaemonState,
   archive_path : String,
 ) -> Unit {
+  compression_inflight[archive_path] = ()
   self.group.spawn_bg(no_wait=true, allow_failure=true, async fn() {
-    ignore(
-      @process.run("gzip", ["-f", archive_path], inherit_env=true),
-    ) catch {
+    defer compression_inflight.remove(archive_path)
+    ignore(@process.run("gzip", ["-f", archive_path], inherit_env=true)) catch {
       _ => ()
     }
   })
@@ -51,6 +170,9 @@ async fn DaemonState::rotate_log_if_needed(
   }
   let size = @fs.file_size(path) catch { _ => 0L }
   if size >= max_bytes {
+    if log_compression_busy(path) {
+      return
+    }
     shift_rotated_archives(path, retain, compress)
     let first = "\{path}.1"
     @fs.rename(path, first, replace=true) catch {
@@ -107,6 +229,9 @@ async fn DaemonState::copytruncate_log_if_needed(
   }
   let size = @fs.file_size(path) catch { _ => 0L }
   if size >= max_bytes {
+    if log_compression_busy(path) {
+      return
+    }
     shift_rotated_archives(path, retain, compress)
     let first = "\{path}.1"
     if stream_copy_file(path, first) {

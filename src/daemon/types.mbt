@@ -2,11 +2,15 @@
 priv struct ManagedInstance {
   id : Int32
   mut pid : Int32
+  // Retained after the direct child exits so a restart backoff cannot lose
+  // descendants that still belong to the old Unix process group / Windows tree.
+  mut process_group_id : Int32
   mut status : String
   mut restarts : Int32
   mut started_at : Int64
   mut exit_code : Int32
   mut desired_running : Bool
+  mut kill_timeout_ms : Int32
   mut last_cpu_ms : Int64
   mut last_cpu_sample_ms : Int64
   mut cpu_tenths : Int32
@@ -22,6 +26,7 @@ priv struct ManagedInstance {
 ///|
 priv struct ManagedApp {
   name : String
+  mut removed : Bool
   mut cmd : String
   mut args : Array[String]
   mut cwd : String
@@ -70,6 +75,7 @@ priv struct DaemonState {
   port : Int32
   token : String
   apps : Map[String, ManagedApp]
+  worker_launcher : String
   mut shutting_down : Bool
   group : @async.TaskGroup
 }

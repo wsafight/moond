@@ -73,8 +73,12 @@ section: Guide
 
 - `MOOND_APP_NAME`: Application name
 - `MOOND_INSTANCE_ID`: Zero-based instance index (`0`, `1`, ...)
-- `MOOND_INSTANCES`: Total instance count for the app
+- `MOOND_INSTANCES`: Total instance count when the process starts (a startup snapshot; `scale` does not rewrite it in running processes, while newly spawned processes see the current count)
 - `MOOND_WORKER_PORT` / `PORT`: Injected when `--proxy-port` (or `proxy_port` in `moond.json`) is enabled, set to `proxy_base_port + MOOND_INSTANCE_ID`
+
+Relative `cwd` values in a config file are resolved from the config file's directory; a relative CLI `--cwd` is resolved from the caller's current directory. Both are converted to absolute paths before the request is sent. In config-file mode, `--env <profile>` selects an `env_<profile>` section; `KEY=VALUE` overrides are supported only in direct-command mode. A `.json` path is treated as a config file only when no command arguments follow it; use `moond start -- ./worker.json` to force command mode.
+
+Rolling reloads wait on the application-level `health_url` / `health_tcp` by default. For instance-specific readiness, use `{port}` (or `{worker_port}`) and `{instance}` / `{id}` placeholders, for example `http://127.0.0.1:{port}/health` or `127.0.0.1:{port}`. `{port}` is replaced with that instance's `MOOND_WORKER_PORT`. Alternatively, `--wait-ready` waits for the worker's explicit ready report. A readiness timeout makes reload/apply fail and stops the remaining rolling steps.
 
 ## Declarative Config (`moond.json`)
 
@@ -119,3 +123,5 @@ When the sole argument to `moond start` ends with `.json`, `moond` parses it as 
 | --- | --- | --- |
 | `MOOND_HOME` | `~/.moond` | Data directory storing `token`, `state.json`, `daemon.pid`, `daemon.lock`, and `logs/` |
 | `MOOND_PORT` | `19876` | Local HTTP control plane port (bound to `127.0.0.1`) |
+
+`moond save` also persists each instance's desired running state. A later `moond resurrect` starts only instances that were running or restarting; intentionally stopped or `errored` instances remain stopped. Legacy `state.json` files without instance states are still accepted and start every instance. `MOOND_HOME` and the log directory are restricted to the current user, and `state.json`, `token`, and PID files use `0600` permissions. State files may still contain secrets in environment variables, so never commit them to version control.

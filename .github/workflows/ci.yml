@@ -5,6 +5,11 @@ on:
     branches: ["main", "master"]
   pull_request:
 
+env:
+  # This is the published compiler/archive version; `moon version` reports
+  # the related moon CLI version (0.1.20261126), not this value.
+  MOONBIT_INSTALL_VERSION: "1.0.0-rc1+3c0520448"
+
 jobs:
   test:
     strategy:
@@ -34,6 +39,10 @@ jobs:
       - name: Check toolchain
         run: moon version --all
 
+      - name: Check MoonBit formatting
+        if: runner.os == 'Linux'
+        run: moon fmt --check
+
       - name: Run MoonBit unit tests
         run: moon test --target native
 
@@ -48,10 +57,104 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          .\_build\native\debug\build\main\main.exe version
-          .\_build\native\debug\build\main\main.exe init moond.win.json
-          Test-Path moond.win.json
+          $ErrorActionPreference = "Stop"
+          $exe = (Resolve-Path ".\_build\native\debug\build\main\main.exe").Path
+          & $exe version
+          if ($LASTEXITCODE -ne 0) { throw "moond version failed" }
+
+          $runDir = Join-Path $env:RUNNER_TEMP ("moond-ci-" + [guid]::NewGuid().ToString("N"))
+          $moondHome = Join-Path $runDir "home"
+          New-Item -ItemType Directory -Path $moondHome -Force | Out-Null
+          $env:MOOND_HOME = $moondHome
+
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+          try {
+            $listener.Start()
+            $env:MOOND_PORT = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port.ToString()
+          } finally {
+            $listener.Stop()
+          }
+
+          & $exe init (Join-Path $runDir "moond-init.json")
+          if ($LASTEXITCODE -ne 0) { throw "moond init failed" }
+          if (-not (Test-Path (Join-Path $runDir "moond-init.json"))) {
+            throw "moond init did not create its config"
+          }
+
+          function Invoke-Moond([string[]]$Arguments) {
+            $output = & $exe @Arguments 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              throw "moond $($Arguments -join ' ') failed with exit code ${code}`n$output"
+            }
+            return $output
+          }
+
+          function Wait-MoondText([string]$Expected, [bool]$Present = $true) {
+            $deadline = (Get-Date).AddSeconds(30)
+            $output = ""
+            while ((Get-Date) -lt $deadline) {
+              $output = (& $exe ls 2>&1 | Out-String)
+              if ($LASTEXITCODE -eq 0) {
+                $hasApp = $output -match "win-smoke"
+                $hasExpected = if ($Present) { $output -match $Expected } else { -not $hasApp }
+                if ($hasApp -and $hasExpected) { return $output }
+                if (-not $Present -and -not $hasApp) { return $output }
+              }
+              Start-Sleep -Milliseconds 250
+            }
+            throw "timed out waiting for expected moond state '$Expected' (present=$Present)`n$output"
+          }
+
+          $passed = $false
+          try {
+            Invoke-Moond @("start", "--name", "win-smoke", "--restart-delay", "200", "--", "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60") | Write-Host
+            Wait-MoondText "online" | Write-Host
+            Invoke-Moond @("ls") | Write-Host
+
+            Invoke-Moond @("stop", "win-smoke") | Write-Host
+            Wait-MoondText "stopped" | Write-Host
+
+            Invoke-Moond @("delete", "win-smoke") | Write-Host
+            Wait-MoondText "" $false | Write-Host
+
+            Invoke-Moond @("kill") | Write-Host
+            $deadline = (Get-Date).AddSeconds(30)
+            $lsOutput = ""
+            while ((Get-Date) -lt $deadline) {
+              $lsOutput = (& $exe ls 2>&1 | Out-String)
+              if ($lsOutput -match "not running") { break }
+              Start-Sleep -Milliseconds 250
+            }
+            if ($lsOutput -notmatch "not running") {
+              throw "moond daemon did not stop after kill`n$lsOutput"
+            }
+            $passed = $true
+          } catch {
+            Write-Host "::error::Windows process-management smoke failed: $_"
+            if (Test-Path $moondHome) {
+              Get-ChildItem -Path $moondHome -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Length -gt 0 } |
+                ForEach-Object {
+                  Write-Host "--- $($_.FullName) ---"
+                  Get-Content -LiteralPath $_.FullName -Tail 80 -ErrorAction SilentlyContinue
+                }
+            }
+            throw
+          } finally {
+            & $exe kill 2>&1 | Out-Null
+            if ($passed) {
+              Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue
+            } else {
+              Write-Host "Preserved Windows smoke state at $moondHome"
+            }
+          }
 
       - name: Build HTTP cluster example
         working-directory: examples/http-cluster
         run: moon build --target native
+
+      - name: Run HTTP cluster example smoke (Unix)
+        if: runner.os != 'Windows'
+        working-directory: examples/http-cluster
+        run: bash ./smoke.sh

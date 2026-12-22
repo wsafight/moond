@@ -193,3 +193,71 @@ async test "read_tail_lines expands window to capture lines beyond 64KB" {
   assert_eq(tail[1], "marker-two")
   @fs.remove(dir, recursive=true, allow_missing=true)
 }
+
+///|
+async test "read_tail_lines does not duplicate carried chunks across lines" {
+  let dir = "_build/cli-tailpending-\{@sys.getpid()}"
+  @fs.mkdir(dir, recursive=true, allow_existing=true)
+  let path = "\{dir}/pending.log"
+  let long_line = "B".repeat(70_000)
+  let body = "FIRST\n\{long_line}\nSECOND\n"
+  @fs.write_text(path, body, create_mode=@fs.CreateOrTruncate)
+  let lines = read_tail_lines(path, @fs.file_size(path), 10)
+  assert_eq(lines.length(), 3)
+  assert_eq(lines[0], "FIRST")
+  assert_eq(lines[1], long_line)
+  assert_eq(lines[2], "SECOND")
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}
+
+///|
+test "follow log decoding buffers incomplete UTF-8 until the next read" {
+  let unicode = @utf8.encode("界")
+  let (first_lines, first_remainder) = drain_complete_log_lines(
+    b"",
+    b"ok\n" + unicode[:2].to_owned(),
+  )
+  assert_eq(first_lines, ["ok"])
+  assert_eq(first_remainder.length(), 2)
+  let (second_lines, second_remainder) = drain_complete_log_lines(
+    first_remainder,
+    unicode[2:].to_owned() + b"\nnext\n",
+  )
+  assert_eq(second_lines, ["界", "next"])
+  assert_eq(second_remainder.length(), 0)
+}
+
+///|
+test "start argument helpers preserve config profiles and command arguments" {
+  let (profile, error) = config_env_profile(["production"])
+  assert_eq(profile, "production")
+  assert_true(error is None)
+  let (_, bad_error) = config_env_profile(["production", "FOO=bar"])
+  assert_true(bad_error is Some(_))
+
+  let command_args = ["worker.json", "arg1"]
+  assert_true(json_candidate_has_command_args(command_args[:], 0))
+  let explicit_args = ["worker.json", "--"]
+  assert_true(json_candidate_has_command_args(explicit_args[:], 0))
+  let config_args = ["worker.json", "--only", "api", "--env", "production"]
+  assert_false(json_candidate_has_command_args(config_args[:], 0))
+
+  let dashed_value = ["--cwd", "-project"]
+  assert_true(option_value_available(dashed_value[:], 0))
+  let missing_value = ["--cwd", "--env"]
+  assert_false(option_value_available(missing_value[:], 0))
+}
+
+///|
+async test "init rejects extra paths and unknown options without writing" {
+  let dir = "_build/cli-init-args-\{@sys.getpid()}"
+  @fs.mkdir(dir, recursive=true, allow_existing=true)
+  let first = "\{dir}/first.json"
+  let second = "\{dir}/second.json"
+  let positional = [first, second]
+  assert_eq(cmd_init(positional[:]), 1)
+  assert_false(@fs.exists(first))
+  let unknown = ["--not-an-option"]
+  assert_eq(cmd_init(unknown[:]), 1)
+  @fs.remove(dir, recursive=true, allow_missing=true)
+}

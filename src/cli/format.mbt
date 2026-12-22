@@ -1,17 +1,6 @@
 ///|
 fn basename(path : String) -> String {
-  let parts : Array[String] = []
-  for part in path.split("/") {
-    let s = part.to_owned()
-    if s.length() > 0 {
-      parts.push(s)
-    }
-  }
-  if parts.length() == 0 {
-    "app"
-  } else {
-    parts[parts.length() - 1]
-  }
+  @protocol.command_basename(path)
 }
 
 ///|
